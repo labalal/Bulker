@@ -1,0 +1,28 @@
+# Maintainer: Bulker contributors
+# Publish: create an AUR account (aur.archlinux.org), add your SSH key, then:
+#   cd packaging/aur && makepkg --printsrcinfo > .SRCINFO && git init && git add . && git commit -m init
+#   git remote add aur ssh://aur@aur.archlinux.org/bulker.git && git push aur master
+pkgname=bulker
+pkgver=1.2.0beta4
+pkgrel=1
+pkgdesc="Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push"
+arch=('x86_64' 'aarch64')
+url="https://github.com/labalal/Bulker"
+license=('MIT')
+depends=('ffmpeg' 'aria2' 'yt-dlp' 'android-tools')
+makedepends=('cargo')
+optdepends=('gamdl: Apple Music downloads (install via uv tool install "gamdl[widevine]")'
+            'bun: faster YouTube extraction in yt-dlp')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/v1.2.0-beta.4.tar.gz")
+sha256sums=('SKIP') # fill in after the tarball is published: sha256sum of the tag archive
+
+build() {
+  cd "$srcdir/Bulker-1.2.0-beta.4"
+  cargo build --release --manifest-path rust/Cargo.toml
+}
+
+package() {
+  cd "$srcdir/Bulker-1.2.0-beta.4"
+  install -Dm755 rust/target/release/bulker-rs "$pkgdir/usr/bin/bulker-rs"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

@@ -2,7 +2,7 @@
 name = "bulker-rs"
 version = "1.2.0-beta.4"
 edition = "2021"
-description = "YouTube Music bulk audio downloader built with Axum and SQLite"
+description = "Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push to phone"
 build = "build.rs"
 
 [dependencies]
@@ -44,3 +44,11 @@ debug = false
 inherits = "release"
 debug = true
 strip = false
+
+[package.metadata.deb]
+name = "bulker"
+section = "sound"
+depends = "$auto"
+assets = [
+  ["target/release/bulker-rs", "/usr/bin/bulker-rs", "0755"],
+]
