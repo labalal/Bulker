@@ -3,6 +3,14 @@ rustflags = [
     "-C", "target-cpu=native",
     "-C", "opt-level=3",
     "-C", "codegen-units=1",
+]
+
+# GNU ld flag: Linux only (macOS ld rejects --as-needed).
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "target-cpu=native",
+    "-C", "opt-level=3",
+    "-C", "codegen-units=1",
     "-C", "link-arg=-Wl,--as-needed",
 ]
 
