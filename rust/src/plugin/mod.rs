@@ -5,7 +5,6 @@
 //! without polluting the public Bulker core with personal or device-specific logic.
 
 pub mod template;
-pub mod adb_phone;
 pub mod tui;
 
 use anyhow::{bail, Result};

@@ -3,7 +3,6 @@
 //! Same yt-dlp + aria2c + ffmpeg download engine (the reliability-critical
 //! part deliberately NOT rewritten from scratch), SQLite queue/catalog.
 
-mod adb_scanner;
 mod config;
 mod music;
 mod db;
@@ -19,7 +18,6 @@ mod tag;
 mod tui;
 mod ytdlp;
 
-use adb_scanner::{AdbScanner, build_search_query};
 
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
@@ -73,7 +71,6 @@ fn state() -> &'static Arc<AppState> {
 fn create_app_state(db_config: DbConfig, organizer_config: OrganizerConfig) -> Arc<AppState> {
     let db = Arc::new(Db::new(db_config).expect("Failed to create DB"));
     let plugin_manager = plugin::PluginManager::new(db.clone());
-    plugin_manager.register(Arc::new(plugin::adb_phone::AdbPhonePlugin::new()));
     plugin_manager.register(Arc::new(plugin::template::CustomTemplatePlugin::new()));
     let queue_organizer = QueueOrganizer::new(organizer_config);
 
@@ -302,112 +299,7 @@ async fn cli_check(url: &str) {
     std::process::exit(1);
 }
 
-async fn cli_phone_scan(device_id: Option<String>, max_bitrate: Option<i32>, dry_run: bool) {
-    config::init();
 
-    let devices = AdbScanner::list_devices().unwrap_or_default();
-    if devices.is_empty() {
-        eprintln!("No ADB devices found. Enable USB debugging and connect your phone.");
-        std::process::exit(1);
-    }
-
-    let scanner = AdbScanner::new(device_id.clone());
-    
-    println!("Scanning phone for music files...");
-    let songs = scanner.scan_music_directories().unwrap_or_default();
-    
-    if songs.is_empty() {
-        println!("No music files found on device.");
-        return;
-    }
-
-    println!("Found {} total songs", songs.len());
-
-    let max_br = max_bitrate.unwrap_or(96);
-    let low_bitrate = scanner.filter_low_bitrate(&songs, max_br);
-    
-    println!("Found {} songs with bitrate <= {} kbps", low_bitrate.len(), max_br);
-
-    for song in &low_bitrate {
-        let br = song.bitrate.map_or("unknown".to_string(), |b| format!("{} kbps", b));
-        println!("  [{}] {} - {} ({})", br, song.title, song.artist, song.file_path);
-    }
-
-    if dry_run {
-        println!("\nDry run complete. Use --no-dry-run to queue downloads.");
-        return;
-    }
-
-    log::init(&config().log_file);
-    cleanup_existing_mess();
-    let db_config = DbConfig {
-        path: config().queue_db_path.clone(),
-        pool_size: config().concurrency_max * 2,
-        busy_timeout_ms: 10000,
-        wal_mode: true,
-        cache_size_kib: -65536,
-        mmap_size_mib: 256,
-        page_size: page_cache::SQLITE_PAGE_SIZE as u32,
-        temp_store: crate::sqlite::TempStore::Memory,
-    };
-    let organizer_config = OrganizerConfig::default();
-    let _ = STATE.set(create_app_state(db_config, organizer_config));
-
-    println!("\nSearching and queuing {} songs for re-download...", low_bitrate.len());
-    
-    let mut queued = 0;
-    for song in &low_bitrate {
-        let query = build_search_query(song);
-        match ytdlp::search_videos(&query, 1).await.first() {
-            Some(entry) => {
-                let s = state();
-                let mut items = s.items.lock().unwrap();
-                let mut order = s.order.lock().unwrap();
-                let mut steps = s.steps.lock().unwrap();
-                let mut flags = s.cancel_flags.lock().unwrap();
-                
-                let item = crate::new_item(entry.url.clone(), entry.title.clone(), false);
-                items.insert(item.id.clone(), item.clone());
-                order.push(item.id.clone());
-                steps.insert(item.id.clone(), crate::fresh_steps());
-                flags.insert(item.id.clone(), Arc::new(AtomicBool::new(false)));
-                
-                println!("  Queued: {} - {}", entry.title, entry.uploader);
-                queued += 1;
-            }
-            None => {
-                println!("  Not found: {}", query);
-            }
-        }
-    }
-    
-    persist_now();
-    println!("\nQueued {} songs for download.", queued);
-}
-
-async fn cli_phone_list(device_id: Option<String>) {
-    config::init();
-
-    let devices = AdbScanner::list_devices().unwrap_or_default();
-    if devices.is_empty() {
-        eprintln!("No ADB devices found. Enable USB debugging and connect your phone.");
-        std::process::exit(1);
-    }
-    
-    let scanner = AdbScanner::new(device_id);
-    let songs = scanner.scan_music_directories().unwrap_or_default();
-    
-    if songs.is_empty() {
-        println!("No music files found on device.");
-        return;
-    }
-
-    println!("Found {} songs:", songs.len());
-    for song in &songs {
-        let br = song.bitrate.map_or("unknown".to_string(), |b| format!("{} kbps", b));
-        println!("  [{}] {} - {} ({})", br, song.title, song.artist, song.file_path);
-    }
-}
 
 async fn cli_queue_from_file(file_path: String) {
     config::init();
@@ -525,22 +417,6 @@ async fn main() {
     } else if args.len() == 2 && args[1] == "songs" {
         cli_songs().await;
         return;
-    } else if args.len() >= 2 && args[1] == "phone-scan" {
-        let device_id = args.iter().position(|a| a == "-d" || a == "--device")
-            .and_then(|i| args.get(i + 1))
-            .cloned();
-        let max_bitrate = args.iter().position(|a| a == "--max-bitrate")
-            .and_then(|i| args.get(i + 1))
-            .and_then(|s| s.parse::<i32>().ok());
-        let dry_run = !args.contains(&"--no-dry-run".to_string());
-        cli_phone_scan(device_id, max_bitrate, dry_run).await;
-        return;
-    } else if args.len() >= 2 && args[1] == "phone-list" {
-        let device_id = args.iter().position(|a| a == "-d" || a == "--device")
-            .and_then(|i| args.get(i + 1))
-            .cloned();
-        cli_phone_list(device_id).await;
-        return;
     } else if args.len() >= 2 && args[1] == "queue-from-file" {
         let file_path = args.get(2).expect("Usage: bulker-rs queue-from-file <file.txt>");
         cli_queue_from_file(file_path.clone()).await;
@@ -560,7 +436,7 @@ async fn main() {
         // push-music.sh port: copy a folder of audio to the phone over adb.
         std::process::exit(music::run_push(&args[2..]));
     } else if args.len() > 1 {
-        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | phone-scan [--device ID] [--max-bitrate N] [--no-dry-run] | phone-list [--device ID] | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
+        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
         std::process::exit(2);
     }
 
@@ -575,9 +451,8 @@ async fn cli_tui_menu() {
         println!("  1) Download music (Apple AAC/ALAC via gamdl, other URLs via yt-dlp)");
         println!("  2) Push music to phone (folder picker)");
         println!("  3) List downloaded songs library");
-        println!("  4) List phone music (adb)");
-        println!("  0) Quit");
-        match music::read_line("Choose 0-4: ").as_deref() {
+                println!("  0) Quit");
+        match music::read_line("Choose 0-3: ").as_deref() {
             None | Some("0") | Some("q") => return,
             Some("1") => {
                 music::run_music(&[]);
@@ -586,8 +461,7 @@ async fn cli_tui_menu() {
                 music::run_push(&[]);
             }
             Some("3") => cli_songs().await,
-            Some("4") => cli_phone_list(None).await,
-            Some(other) => println!("  '{other}' is not 0-4, try again."),
+            Some(other) => println!("  '{other}' is not 0-3, try again."),
         }
     }
 }
