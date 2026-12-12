@@ -504,13 +504,13 @@ End users don't need Rust or mise — grab the prebuilt binary and let the insta
 
 ```bash
 # Linux / macOS, user install to ~/.local/bin (no sudo):
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.2/install.sh | sh -- --with-gamdl
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh -- --with-gamdl
 
 # System-wide to /usr/local/bin:
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.2/install.sh | sudo sh -s -- --system --with-gamdl
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sudo sh -s -- --system --with-gamdl
 
 # Binary only, no dependency changes:
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.2/install.sh | sh -s -- --no-deps
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh -s -- --no-deps
 ```
 
 Manual install: download `bulker-rs-linux-x86_64` or `bulker-rs-macos-arm64` from the [latest release](https://github.com/labalal/Bulker/releases), verify with the `.sha256` file, `chmod +x`, and put it on your PATH. Dependencies by hand — Arch: `sudo pacman -S yt-dlp ffmpeg aria2 android-tools`, Debian/Ubuntu: `sudo apt install yt-dlp ffmpeg aria2 android-tools`, Fedora: `sudo dnf install yt-dlp ffmpeg aria2 android-tools`, macOS: `brew install yt-dlp ffmpeg aria2 android-platform-tools`. Apple Music support additionally needs gamdl: `uv tool install "gamdl[widevine]"` (then `gamdl auth`).
