@@ -1,0 +1,630 @@
+//! `music` + `push` commands: the Rust replacement for the two shell scripts
+//! `music-tui.sh` (paste URLs -> download -> one push prompt at the end) and
+//! `push-music.sh` (copy ~/MusicDownloads to the phone over adb).
+//!
+//! Deliberately boring std-only code: no gum, no marker-file tricks, no
+//! unquoted word splitting. Session files are found by diffing a before/after
+//! snapshot of the download dir, so a file can never be counted twice.
+
+use std::collections::HashSet;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const AUDIO_EXTS: &[&str] = &["m4a", "aac", "alac", "flac", "opus", "mp3", "ogg"];
+const DEFAULT_SERIAL: &str = "21d81470"; // the OnePlus, as hardcoded in the shell scripts
+const FORMATS: &[(&str, &str)] = &[
+    ("flac", "flac (LOSSLESS CD quality, large)"),
+    ("opus", "opus (best quality, small)"),
+    ("mp3", "mp3 320kbps (universal)"),
+    ("m4a", "m4a AAC (best quality)"),
+];
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn download_dir() -> PathBuf {
+    std::env::var("MUSIC_DOWNLOADS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join("MusicDownloads"))
+}
+
+fn phone_music_dir() -> String {
+    std::env::var("ANDROID_MUSIC_DIR").unwrap_or_else(|_| "/storage/emulated/0/Music".into())
+}
+
+fn preferred_device(cli: Option<String>) -> Option<String> {
+    cli.or_else(|| std::env::var("ANDROID_SERIAL").ok())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_audio(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO_EXTS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
+/// All audio files under `dir`, sorted. Simple iterative walk, no walkdir crate.
+fn collect_audio(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if is_audio(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Files present now that were not in `before` (the shell scripts used a
+/// `mktemp` marker + `find -newer`, which double-counted apple/ files).
+fn new_files(before: &HashSet<PathBuf>, dir: &Path) -> Vec<PathBuf> {
+    collect_audio(dir)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect()
+}
+
+fn is_apple_url(u: &str) -> bool {
+    let l = u.to_lowercase();
+    l.contains("apple.com")
+}
+
+fn valid_url(u: &str) -> bool {
+    !u.starts_with('-') && u.contains("://") && u.bytes().all(|b| b >= 0x20 && b != 0x7f)
+}
+
+fn which(prog: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|d| {
+            let p = d.join(prog);
+            p.is_file()
+                && std::fs::metadata(&p).is_ok_and(|m| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.permissions().mode() & 0o111 != 0
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        true
+                    }
+                })
+        })
+    })
+}
+
+/// gamdl token check, same keys the shell script grepped for in
+/// ~/.gamdl/config.yml, without needing a YAML/regex dependency.
+fn token_present(config_text: &str) -> bool {
+    config_text.lines().any(|line| {
+        let Some((k, v)) = line.split_once(':') else {
+            return false;
+        };
+        matches!(
+            k.trim().trim_matches(['"', '\'']).to_lowercase().as_str(),
+            "media_user_token" | "media-user-token" | "cookies_path"
+        ) && !v.trim().trim_matches(['"', '\'']).is_empty()
+    })
+}
+
+fn gamdl_ready() -> Result<(), String> {
+    if !which("gamdl") {
+        return Err("gamdl not installed".into());
+    }
+    let cfg = home_dir().join(".gamdl/config.yml");
+    let ok = std::fs::read_to_string(&cfg).is_ok_and(|t| token_present(&t));
+    if !ok {
+        return Err("gamdl not authenticated — run 'gamdl auth' in a terminal first".into());
+    }
+    Ok(())
+}
+
+fn read_line(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut s = String::new();
+    match std::io::stdin().lock().read_line(&mut s) {
+        Ok(0) | Err(_) => None, // EOF: treat as "done" so piped input just works
+        Ok(_) => Some(s.trim().to_string()),
+    }
+}
+
+fn ask_yes(prompt: &str) -> bool {
+    matches!(
+        read_line(&format!("{prompt} [y/N] ")).as_deref(),
+        Some("y" | "Y" | "yes" | "YES")
+    )
+}
+
+fn choose_format() -> Option<&'static str> {
+    println!("Audio format:");
+    for (i, (_, label)) in FORMATS.iter().enumerate() {
+        println!("  {}. {label}", i + 1);
+    }
+    loop {
+        match read_line("Choose 1-4 (Enter = opus): ").as_deref() {
+            None => return None, // EOF = cancel this batch
+            Some("") => return Some("opus"),
+            Some("1") => return Some("flac"),
+            Some("2") => return Some("opus"),
+            Some("3") => return Some("mp3"),
+            Some("4") => return Some("m4a"),
+            Some(other) => println!("  '{other}' is not 1-4, try again."),
+        }
+    }
+}
+
+/// One download batch. Returns (ok, files that appeared). Apple URLs go to
+/// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
+/// entirely to whichever branch matched first.
+fn download_batch(urls: &[String], dir: &Path, format: Option<&str>) -> (bool, Vec<PathBuf>) {
+    let (bad, good): (Vec<_>, Vec<_>) = urls.iter().partition(|u| !valid_url(u));
+    for u in &bad {
+        eprintln!("skipping invalid URL: {u}");
+    }
+    let (apple, other): (Vec<&String>, Vec<&String>) =
+        good.iter().copied().partition(|u| is_apple_url(u));
+    let before: HashSet<PathBuf> = collect_audio(dir).into_iter().collect();
+    let mut ok = bad.is_empty();
+
+    if !apple.is_empty() {
+        match gamdl_ready() {
+            Err(e) => {
+                eprintln!("{e}");
+                ok = false;
+            }
+            Ok(()) => {
+                let out = dir.join("apple");
+                let _ = std::fs::create_dir_all(&out);
+                println!("[Apple Music -> gamdl AAC]");
+                let st = Command::new("gamdl")
+                    .args(["rip", "--output-dir"])
+                    .arg(&out)
+                    .args(["--song-codec", "aac"])
+                    .args(apple.iter().copied())
+                    .status();
+                ok &= matches!(st, Ok(s) if s.success());
+                if !ok {
+                    eprintln!("gamdl failed: {st:?}");
+                }
+            }
+        }
+    }
+    if !other.is_empty() {
+        let fmt = match format {
+            Some(f) => Some(f),
+            None => choose_format(),
+        };
+        match fmt {
+            None => {
+                println!("Cancelled at format chooser.");
+                ok = false;
+            }
+            Some(fmt) => {
+                if !which("yt-dlp") {
+                    eprintln!("yt-dlp not found");
+                    return (false, new_files(&before, dir));
+                }
+                println!("[general URL -> yt-dlp {fmt}]");
+                let tmpl = dir.join("%(title)s [%(id)s].%(ext)s");
+                let st = Command::new("yt-dlp")
+                    .args([
+                        "-x",
+                        "--audio-format",
+                        fmt,
+                        "--audio-quality",
+                        "0",
+                        "--restrict-filenames",
+                        "-o",
+                    ])
+                    .arg(&tmpl)
+                    .arg("--")
+                    .args(other.iter().copied())
+                    .status();
+                ok &= matches!(st, Ok(s) if s.success());
+                if !ok {
+                    eprintln!("yt-dlp failed: {st:?}");
+                }
+            }
+        }
+    }
+    (ok, new_files(&before, dir))
+}
+
+// --- adb push (push-music.sh) ------------------------------------------------
+
+fn adb_devices() -> Result<Vec<(String, String)>, String> {
+    let out = Command::new("adb")
+        .arg("devices")
+        .output()
+        .map_err(|e| format!("adb not runnable: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut p = l.split_whitespace();
+            match (p.next(), p.next()) {
+                (Some(s), Some(st)) => Some((s.to_string(), st.to_string())),
+                _ => None,
+            }
+        })
+        .collect())
+}
+
+fn resolve_device(preferred: Option<&str>, devices: &[(String, String)]) -> Result<String, String> {
+    let connected: Vec<&str> = devices
+        .iter()
+        .filter(|(_, s)| s == "device")
+        .map(|(s, _)| s.as_str())
+        .collect();
+    match preferred {
+        Some(p) if connected.contains(&p) => Ok(p.to_string()),
+        Some(p) => Err(format!(
+            "device {p} not connected (state must be 'device'). Connected: {}",
+            connected.join(", ")
+        )),
+        None if connected.contains(&DEFAULT_SERIAL) => Ok(DEFAULT_SERIAL.into()),
+        None => match connected.as_slice() {
+            [only] => Ok(only.to_string()),
+            [] => Err("no adb device connected — plug in the phone and unlock it".into()),
+            many => Err(format!(
+                "multiple devices connected ({}); pass --device <serial>",
+                many.join(", ")
+            )),
+        },
+    }
+}
+
+/// Quote one argument for the *phone's* shell (adb shell joins args itself).
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_%+=:,./-@".contains(&b))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn adb(serial: &str, args: &[&str]) -> std::process::ExitStatus {
+    Command::new("adb")
+        .args(["-s", serial])
+        .args(args)
+        .status()
+        .unwrap_or_else(|_| std::process::exit(2))
+}
+
+/// Push `files`, each placed under the phone Music dir at its path relative
+/// to `base` (so `apple/X.m4a` stays in `Music/apple/`). Returns (pushed, failed).
+fn push_files(files: &[PathBuf], base: &Path, serial: &str) -> (usize, usize) {
+    let music = phone_music_dir().trim_end_matches('/').to_string();
+    let (mut pushed, mut failed) = (0, 0);
+    for f in files {
+        let rel = f
+            .strip_prefix(base)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let remote = format!("{music}/{rel}");
+        let parent = remote.rsplit_once('/').map(|(p, _)| p).unwrap_or(&music);
+        let _ = adb(
+            serial,
+            &["shell", &format!("mkdir -p {}", shell_quote(parent))],
+        );
+        let out = Command::new("adb")
+            .args(["-s", serial, "push"])
+            .arg(f)
+            .arg(&remote)
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                println!("pushed: {rel}");
+                pushed += 1;
+            }
+            Ok(o) => {
+                eprintln!(
+                    "FAILED {rel}: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+                failed += 1;
+            }
+            Err(e) => {
+                eprintln!("FAILED {rel}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    if failed == 0 {
+        // Best-effort: deprecated on Modern Android but harmless, same as the scripts.
+        let _ = adb(
+            serial,
+            &[
+                "shell",
+                "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d",
+                &format!("file://{music}"),
+            ],
+        );
+    }
+    (pushed, failed)
+}
+
+fn open_device(preferred: Option<String>) -> Result<String, String> {
+    let pref = preferred_device(preferred);
+    resolve_device(pref.as_deref(), &adb_devices()?)
+}
+
+// --- CLI parsing ---------------------------------------------------------------
+
+struct Opts {
+    dir: PathBuf,
+    device: Option<String>,
+    format: Option<&'static str>,
+    push: Option<bool>, // None = ask at the end
+    dry_run: bool,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
+    let mut o = Opts {
+        dir: download_dir(),
+        device: None,
+        format: None,
+        push: None,
+        dry_run: false,
+        rest: Vec::new(),
+    };
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        let mut take = |flag: &str| {
+            it.next()
+                .ok_or_else(|| format!("{flag} needs a value\n{usage}"))
+        };
+        match a.as_str() {
+            "--dir" => o.dir = PathBuf::from(take("--dir")?),
+            "--device" | "-s" => o.device = Some(take("--device")?.clone()),
+            "--format" => {
+                let f = take("--format")?;
+                o.format = Some(
+                    FORMATS
+                        .iter()
+                        .find(|(n, _)| *n == f)
+                        .map(|(n, _)| *n)
+                        .ok_or_else(|| format!("unknown --format '{f}' (flac|opus|mp3|m4a)"))?,
+                );
+            }
+            "--push" => o.push = Some(true),
+            "--no-push" => o.push = Some(false),
+            "--dry-run" => o.dry_run = true,
+            "--" => o.rest.extend(it.by_ref().cloned()),
+            "-h" | "--help" => return Err(usage.to_string()),
+            other => o.rest.push(other.to_string()),
+        }
+    }
+    Ok(o)
+}
+
+pub fn run_push(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bulker-rs push [--device SERIAL] [--dry-run] [DIR]   (DIR defaults to ~/MusicDownloads)";
+    let o = match parse(args, USAGE) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dir = if let Some(d) = o.rest.first() {
+        PathBuf::from(d)
+    } else {
+        o.dir
+    };
+    if !dir.is_dir() {
+        eprintln!("Source folder not found: {}", dir.display());
+        return 1;
+    }
+    let files = collect_audio(&dir);
+    if files.is_empty() {
+        println!("No audio files in {}.", dir.display());
+        return 0;
+    }
+    println!(
+        "{} audio file(s) in {} -> phone Music/",
+        files.len(),
+        dir.display()
+    );
+    if o.dry_run {
+        for f in &files {
+            println!("  {}", f.display());
+        }
+        return 0;
+    }
+    let serial = match open_device(o.device) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let (pushed, failed) = push_files(&files, &dir, &serial);
+    println!(
+        "Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music."
+    );
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn run_music(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt.";
+    let mut o = match parse(args, USAGE) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&o.dir) {
+        eprintln!("cannot create {}: {e}", o.dir.display());
+        return 1;
+    }
+    let interactive = o.rest.is_empty();
+    let mut session: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut all_ok = true;
+
+    loop {
+        let batch: Vec<String> = if !o.rest.is_empty() {
+            std::mem::take(&mut o.rest)
+        } else {
+            println!("\nPaste URL(s) — one, or many separated by spaces. Empty = finish.");
+            match read_line("URL(s): ") {
+                None => break,
+                Some(s) if s.is_empty() => break,
+                Some(s) => s.split_whitespace().map(str::to_string).collect(),
+            }
+        };
+        let (ok, files) = download_batch(&batch, &o.dir, o.format);
+        all_ok &= ok;
+        for f in files {
+            if seen.insert(f.clone()) {
+                session.push(f);
+            }
+        }
+        println!("Session files so far: {}", session.len());
+        if !interactive {
+            break;
+        }
+        if !ask_yes("Download more URLs?") {
+            break;
+        }
+    }
+
+    if session.is_empty() {
+        println!("Nothing downloaded this session.");
+        return if all_ok { 0 } else { 1 };
+    }
+    let do_push = match o.push {
+        Some(p) => p,
+        None => ask_yes(&format!("Push {} new file(s) to the phone?", session.len())),
+    };
+    if !do_push {
+        println!(
+            "Skipped push. Files are in {} — push anytime with: bulker-rs push {}",
+            o.dir.display(),
+            o.dir.display()
+        );
+        return if all_ok { 0 } else { 1 };
+    }
+    match open_device(o.device) {
+        Err(e) => {
+            eprintln!(
+                "{e} — {} file(s) remain in {}",
+                session.len(),
+                o.dir.display()
+            );
+            1
+        }
+        Ok(serial) => {
+            let (pushed, failed) = push_files(&session, &o.dir, &serial);
+            println!("Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music.");
+            if failed > 0 || !all_ok {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_exts() {
+        assert!(is_audio(Path::new("a/b.FLAC")));
+        assert!(is_audio(Path::new("x.m4a")));
+        assert!(!is_audio(Path::new("x.m4a.part")));
+        assert!(!is_audio(Path::new("apple-urls.txt")));
+    }
+
+    #[test]
+    fn classify_and_validate() {
+        assert!(is_apple_url("https://music.apple.com/us/album/x/1"));
+        assert!(!is_apple_url("https://music.youtube.com/watch?v=x"));
+        assert!(valid_url("https://youtu.be/x"));
+        assert!(!valid_url("--exec=whoami"));
+        assert!(!valid_url("not a url"));
+    }
+
+    #[test]
+    fn gamdl_token() {
+        assert!(token_present("media_user_token: abc123\n"));
+        assert!(token_present("Cookies_Path: \"/tmp/c.txt\"\n"));
+        assert!(!token_present("media_user_token:\n"));
+        assert!(!token_present("other: x\n"));
+    }
+
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(
+            shell_quote("/storage/emulated/0/Music"),
+            "/storage/emulated/0/Music"
+        );
+        assert_eq!(shell_quote("/a b/c'd"), "'/a b/c'\\''d'");
+    }
+
+    #[test]
+    fn device_resolution() {
+        let dev = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            resolve_device(Some("21d81470"), &dev(&[("21d81470", "device")])).unwrap(),
+            "21d81470"
+        );
+        assert!(resolve_device(Some("21d81470"), &dev(&[("21d81470", "unauthorized")])).is_err());
+        assert_eq!(
+            resolve_device(None, &dev(&[("abc", "device")])).unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            resolve_device(None, &dev(&[("abc", "device"), ("21d81470", "device")])).unwrap(),
+            "21d81470"
+        );
+        assert!(resolve_device(None, &dev(&[("a", "device"), ("b", "device")])).is_err());
+        assert!(resolve_device(None, &dev(&[])).is_err());
+    }
+
+    #[test]
+    fn new_files_diff() {
+        let dir = std::env::temp_dir().join(format!("bulker-music-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("apple")).unwrap();
+        std::fs::write(dir.join("old.flac"), b"").unwrap();
+        let before: HashSet<PathBuf> = collect_audio(&dir).into_iter().collect();
+        std::fs::write(dir.join("apple/new.m4a"), b"").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        let got = new_files(&before, &dir);
+        assert_eq!(got, vec![dir.join("apple/new.m4a")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

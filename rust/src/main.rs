@@ -12,6 +12,7 @@
 
 mod adb_scanner;
 mod config;
+mod music;
 mod db;
 mod log;
 mod organizer;
@@ -1431,22 +1432,33 @@ async fn main() {
             .and_then(|s| s.parse::<i32>().ok());
         let dry_run = !args.contains(&"--no-dry-run".to_string());
         cli_phone_scan(device_id, max_bitrate, dry_run).await;
+        return;
     } else if args.len() >= 2 && args[1] == "phone-list" {
         let device_id = args.iter().position(|a| a == "-d" || a == "--device")
             .and_then(|i| args.get(i + 1))
             .cloned();
         cli_phone_list(device_id).await;
+        return;
     } else if args.len() >= 2 && args[1] == "queue-from-file" {
         let file_path = args.get(2).expect("Usage: bulker-rs queue-from-file <file.txt>");
         cli_queue_from_file(file_path.clone()).await;
+        return;
     } else if args.len() >= 2 && args[1] == "archive-tui" {
         config::init();
         cli_archive_tui().await;
+        return;
     } else if args.len() >= 2 && args[1] == "plugin-tui" {
         config::init();
         cli_plugin_tui().await;
+        return;
+    } else if args.len() >= 2 && args[1] == "music" {
+        // music-tui.sh port: paste URLs -> download (gamdl/yt-dlp) -> one push prompt.
+        std::process::exit(music::run_music(&args[2..]));
+    } else if args.len() >= 2 && args[1] == "push" {
+        // push-music.sh port: copy a folder of audio to the phone over adb.
+        std::process::exit(music::run_push(&args[2..]));
     } else if args.len() > 1 {
-        eprintln!("usage: bulker-rs [check <url> | songs | phone-scan [--device ID] [--max-bitrate N] [--no-dry-run] | phone-list [--device ID] | queue-from-file <file.txt> | archive-tui]  (no args = start the server/daemon)");
+        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | phone-scan [--device ID] [--max-bitrate N] [--no-dry-run] | phone-list [--device ID] | queue-from-file <file.txt> | archive-tui]  (no args = start the server/daemon)");
         std::process::exit(2);
     }
 

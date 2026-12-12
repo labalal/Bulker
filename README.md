@@ -430,6 +430,8 @@ GET  /api/quality?url=    → Check Premium quality
 GET  /api/songs           → Library catalog (songs, total, GiB)
 
 // CLI Commands
+bulker-rs music [URL ...]      # Download loop (music-tui.sh port): Apple Music -> gamdl AAC, other URLs -> yt-dlp chosen format, one push prompt at the end
+bulker-rs push [DIR]           # Push audio files to the phone over adb (push-music.sh port, default ~/MusicDownloads)
 bulker-rs check <url>          # Quality check (no server)
 bulker-rs songs                # List library (no server)
 bulker-rs phone-scan [--device] [--max-bitrate] [--no-dry-run]
@@ -508,6 +510,16 @@ cargo run
 
 ### Queue Downloads
 ```bash
+# Interactive download loop (replaces music-tui.sh; no gum needed):
+# paste URL(s) -> gamdl for Apple Music / yt-dlp (flac|opus|mp3|m4a) for the rest -> one push prompt
+cargo run -- music
+cargo run -- music "https://music.apple.com/us/album/x/123" --format opus --no-push
+
+# Push a folder to the phone's Music/ over adb (replaces push-music.sh):
+cargo run -- push --dry-run        # list what would be pushed
+cargo run -- push                  # ~/MusicDownloads, OnePlus 21d81470 preferred (override with --device / ANDROID_SERIAL)
+cargo run -- push ~/MusicDownloads/apple
+
 # From video IDs file (one per line)
 cargo run -- queue-from-file ../video_ids.txt
 

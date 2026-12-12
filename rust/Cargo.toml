@@ -24,14 +24,10 @@ urlencoding = "2.1"
 ureq = { version = "2.7", features = ["json"] }
 ratatui = { version = "0.28", features = ["crossterm"] }
 crossterm = "0.28"
-num_cpus = "1.16"
 parking_lot = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"
-bulker-adb-scanner = { path = "../adb_scanner" }
 lru = "0.12"
-rayon = "1.10"
-crossbeam = "0.8"
 
 [build-dependencies]
 num_cpus = "1.16"
