@@ -500,12 +500,14 @@ bulker-rs archive-tui
 
 ## Usage Examples
 
-### Start Server
+### Start the TUI menu
+The web server was removed; with no arguments the binary shows a simple
+numbered TUI menu (download / push with folder picker / library / phone list).
 ```bash
 cd rust
-mise run server          # http://127.0.0.1:8000
-# or
-cargo run
+cargo run                # TUI menu
+cargo run -- music       # download loop directly
+cargo run -- push        # push with destination picker directly
 ```
 
 ### Apple Music codecs (gamdl)
@@ -534,17 +536,12 @@ cargo run -- queue-from-file ../video_ids.txt
 # From phone (scan for ≤96kbps, queue re-downloads)
 cargo run -- phone-scan --no-dry-run
 
-# From URLs (via web UI or API)
-curl -X POST http://127.0.0.1:8000/api/add \
-  -H "Content-Type: application/json" \
-  -d '{"raw_input": "https://music.youtube.com/watch?v=VIDEO_ID"}'
+# From URLs
+cargo run -- music "https://music.youtube.com/watch?v=VIDEO_ID" --format opus --no-push
 ```
 
 ### Monitor & Manage
 ```bash
-# Web UI
-open http://127.0.0.1:8000
-
 # CLI library view
 cargo run -- songs
 

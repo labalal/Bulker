@@ -170,7 +170,7 @@ fn gamdl_ready() -> Result<(), String> {
     Ok(())
 }
 
-fn read_line(prompt: &str) -> Option<String> {
+pub(crate) fn read_line(prompt: &str) -> Option<String> {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut s = String::new();

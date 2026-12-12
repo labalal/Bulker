@@ -12,11 +12,11 @@ CARGO_INCREMENTAL = "0"
 CARGO_NET_RETRY = "3"
 
 [tasks.server]
-description = "Start the Rust server"
+description = "Start the Bulker TUI menu"
 run = "cargo run --manifest-path rust/Cargo.toml"
 
 [tasks.build]
-description = "Build the Rust server in release mode"
+description = "Build the Rust binary in release mode"
 run = "cargo build --manifest-path rust/Cargo.toml --release"
 
 [tasks.check]
