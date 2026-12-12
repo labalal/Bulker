@@ -43,3 +43,7 @@ pranav_has.jpeg
 target/
 queue.db
 queue.db-*
+
+# local-only tool config / data -- never commit
+opencode.jsonc
+video_ids.txt
