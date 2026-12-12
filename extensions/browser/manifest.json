@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Bulker (unofficial)",
+  "version": "2.0.0",
+  "description": "Send your YouTube session cookies / Apple Music token to your local Bulker binary (bulker-rs bridge) so yt-dlp and gamdl can download signed-in. Unofficial; not affiliated with Apple or Google.",
+  "permissions": ["cookies", "activeTab"],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.google.com/*",
+    "*://*.apple.com/*",
+    "http://127.0.0.1:37645/*",
+    "http://localhost:37645/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Bulker — send cookies/token to local Bulker"
+  }
+}

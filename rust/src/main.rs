@@ -4,6 +4,7 @@
 //! part deliberately NOT rewritten from scratch), SQLite queue/catalog.
 
 mod config;
+mod bridge;
 mod music;
 mod db;
 mod log;
@@ -432,11 +433,16 @@ async fn main() {
     } else if args.len() >= 2 && args[1] == "music" {
         // music-tui.sh port: paste URLs -> download (gamdl/yt-dlp) -> one push prompt.
         std::process::exit(music::run_music(&args[2..]));
+    } else if args.len() >= 2 && args[1] == "bridge" {
+        // Localhost bridge for the browser extension (cookies/token pairing).
+        std::process::exit(bridge::run(&args[2..]));
+    } else if args.len() >= 2 && args[1] == "doctor" {
+        std::process::exit(music::run_doctor());
     } else if args.len() >= 2 && args[1] == "push" {
         // push-music.sh port: copy a folder of audio to the phone over adb.
         std::process::exit(music::run_push(&args[2..]));
     } else if args.len() > 1 {
-        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
+        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | bridge [--port N] | doctor | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
         std::process::exit(2);
     }
 
@@ -451,8 +457,10 @@ async fn cli_tui_menu() {
         println!("  1) Download music (Apple AAC/ALAC via gamdl, other URLs via yt-dlp)");
         println!("  2) Push music to phone (folder picker)");
         println!("  3) List downloaded songs library");
-                println!("  0) Quit");
-        match music::read_line("Choose 0-3: ").as_deref() {
+        println!("  4) Browser bridge (extension pairing on 127.0.0.1:37645)");
+        println!("  5) Doctor (check every part of the setup)");
+        println!("  0) Quit");
+        match music::read_line("Choose 0-5: ").as_deref() {
             None | Some("0") | Some("q") => return,
             Some("1") => {
                 music::run_music(&[]);
@@ -461,7 +469,13 @@ async fn cli_tui_menu() {
                 music::run_push(&[]);
             }
             Some("3") => cli_songs().await,
-            Some(other) => println!("  '{other}' is not 0-3, try again."),
+            Some("4") => {
+                bridge::run(&[]);
+            }
+            Some("5") => {
+                music::run_doctor();
+            }
+            Some(other) => println!("  '{other}' is not 0-5, try again."),
         }
     }
 }

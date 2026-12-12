@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { font: 13px system-ui, sans-serif; width: 300px; margin: 12px; }
+      h1 { font-size: 14px; margin: 0 0 8px; }
+      button { display: block; width: 100%; margin: 6px 0; padding: 9px 10px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; }
+      #yt { background: #ff0033; color: #fff; }
+      #apple { background: #fa2d48; color: #fff; }
+      #cmd { background: #eee; }
+      #status { white-space: pre-wrap; margin-top: 8px; font-size: 12px; }
+      .hint { color: #666; font-size: 11px; margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Bulker</h1>
+    <button id="yt">🍪 Send YouTube cookies</button>
+    <button id="apple">🔑 Send Apple Music token</button>
+    <button id="cmd">⬇ Copy download command for this page</button>
+    <div id="status"></div>
+    <div class="hint">Bridge must be running: <code>bulker-rs bridge</code> (127.0.0.1:37645)</div>
+    <script src="popup.js"></script>
+  </body>
+</html>

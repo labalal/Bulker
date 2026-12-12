@@ -138,6 +138,9 @@ if [ "$DEPS" = 1 ]; then
 fi
 
 echo ""
+echo "Post-install check (bulker-rs doctor):"
+"$PREFIX/bin/bulker-rs" doctor || true
+echo ""
 echo "Done. Run: bulker-rs            # TUI menu"
 echo "           bulker-rs music      # download loop (Apple via gamdl, rest via yt-dlp)"
 echo "           bulker-rs push       # send music to your phone over adb"
