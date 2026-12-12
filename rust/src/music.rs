@@ -325,6 +325,7 @@ fn download_batch(
                         "-o",
                     ])
                     .arg(&tmpl)
+                    .args(crate::ytdlp::auth_args())
                     .arg("--")
                     .args(other.iter().copied())
                     .status();
@@ -735,6 +736,7 @@ pub fn run_push(args: &[String]) -> i32 {
 }
 
 pub fn run_music(args: &[String]) -> i32 {
+    crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
     const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url).";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,

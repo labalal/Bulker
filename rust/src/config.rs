@@ -34,6 +34,12 @@ fn load_dotenv(path: &str) {
 
 pub struct Config {
     pub cookies_file: String,
+    /// Borrow cookies straight from a browser profile (yt-dlp
+    /// --cookies-from-browser), so no manual cookies.txt export is needed.
+    pub youtube_cookies_from_browser: Option<String>,
+    /// Directory holding yt-dlp plugins such as the bgutil PO-token
+    /// provider (the gamdl-style managed auth for YouTube).
+    pub ytdlp_plugin_dir: Option<String>,
     pub archive_file: String,
     // legacy; rescued into songs_archive at startup
     pub temp_workspace_dir: String,
@@ -97,6 +103,14 @@ pub fn config() -> &'static Config {
     CONFIG.get().expect("config initialized")
 }
 
+pub fn try_config() -> Option<&'static Config> {
+    CONFIG.get()
+}
+
+fn getenv_opt(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
 pub fn init() {
     let base = get_base_dir();
     let dotenv_path = base.join(".env");
@@ -120,6 +134,8 @@ pub fn init() {
 
     let _ = CONFIG.set(Config {
         cookies_file,
+        youtube_cookies_from_browser: getenv_opt("YT_COOKIES_FROM_BROWSER"),
+        ytdlp_plugin_dir: getenv_opt("YTDLP_PLUGIN_DIR"),
         archive_file,
         
         temp_workspace_dir,

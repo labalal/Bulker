@@ -516,6 +516,14 @@ Apple URLs go through [gamdl](https://github.com/glomatico/gamdl) 4.x (on Arch: 
 
 **ALAC requires wrapper-v2**: Apple refuses lossless licenses to plain token/Widevine auth. Run [wrapper-v2](https://github.com/glomatico/wrapper-v2) in Docker (`./tools/build-docker.sh "<your Apple Music 3.6.0-beta build 1109 .apk>" --arch x86_64 && docker compose up -d`, binds `127.0.0.1:8080`), point `auth.wrapper_url` in `~/.gamdl/config.yml` at it, and gamdl handles FairPlay/Temari decryption locally. AAC works with cookies/token alone. gamdl 4 downloads with a native concurrent segment streamer (`--segments` here maps to `--segment-concurrency`); aria2c is not used on this path.
 
+### YouTube Music auth (no cookies.txt export)
+
+Like gamdl for Apple Music, YouTube auth is managed by the tool, not by hand-exporting a file:
+
+- **Browser-profile cookies**: set `YT_COOKIES_FROM_BROWSER=firefox` (or `chrome`, …) and yt-dlp borrows your signed-in browser cookies directly.
+- **PO-token provider plugin**: install [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) and set `YTDLP_PLUGIN_DIR` to its plugin directory; yt-dlp then mints Proof-of-Origin tokens locally and cookie-less requests work (best for Premium itag 774 in `check`/downloads).
+- Fallback: if neither is set, an existing `$COOKIES_FILE` (`cookies.txt`) is used when present.
+
 ### Queue Downloads
 ```bash
 # Interactive download loop (replaces music-tui.sh; no gum needed):
