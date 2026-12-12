@@ -5,10 +5,21 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-and-release:
-    name: Build and Release
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: macos-latest # Apple Silicon (arm64)
+            platform: macos-arm64
 
     steps:
       - name: Checkout Code
@@ -21,9 +32,23 @@ jobs:
         working-directory: ./rust
         run: cargo build --release
 
-      - name: Create Release
+      - name: Stage asset + checksum
+        run: |
+          cp rust/target/release/bulker-rs "bulker-rs-${{ matrix.platform }}"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+          else
+            shasum -a 256 "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+          fi
+
+      - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
-          files: rust/target/release/bulker-rs
+          files: |
+            bulker-rs-${{ matrix.platform }}
+            bulker-rs-${{ matrix.platform }}.sha256
+            install.sh
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

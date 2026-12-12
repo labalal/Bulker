@@ -189,13 +189,49 @@ fn js_runtime_args() -> Vec<String> {
     ]
 }
 
+/// YouTube auth args, gamdl-style (managed, not a hand-exported file):
+/// prefer borrowing cookies from a browser profile, fall back to an
+/// exported cookies.txt if one exists, and load yt-dlp plugins such as
+/// the bgutil PO-token provider when YTDLP_PLUGIN_DIR is configured.
+pub fn auth_args_for(
+    browser: Option<&str>,
+    cookies_file: &str,
+    plugin_dir: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    match browser {
+        Some(b) if !b.is_empty() => {
+            args.push("--cookies-from-browser".into());
+            args.push(b.into());
+        }
+        _ if std::path::Path::new(cookies_file).exists() => {
+            args.push("--cookies".into());
+            args.push(cookies_file.into());
+        }
+        _ => {}
+    }
+    if let Some(d) = plugin_dir.filter(|d| !d.is_empty()) {
+        args.push("--plugin-dirs".into());
+        args.push(d.into());
+    }
+    args
+}
+
+pub fn auth_args() -> Vec<String> {
+    match config::try_config() {
+        Some(cfg) => auth_args_for(
+            cfg.youtube_cookies_from_browser.as_deref(),
+            &cfg.cookies_file,
+            cfg.ytdlp_plugin_dir.as_deref(),
+        ),
+        None => Vec::new(),
+    }
+}
+
 fn base_args() -> Vec<String> {
     let mut args = vec!["--quiet".to_string()];
     args.extend(js_runtime_args());
-    if std::path::Path::new(&config::config().cookies_file).exists() {
-        args.push("--cookies".into());
-        args.push(config::config().cookies_file.clone());
-    }
+    args.extend(auth_args());
     args.push("--extractor-args".into());
     // The Android client does not accept browser-exported cookies reliably.
     // Keep extraction on the web client so Premium entitlements and cookies
@@ -608,9 +644,7 @@ pub async fn download_once(
         "youtube:player_client=web".to_string(),
     ];
     args.splice(0..0, js_runtime_args());
-    if std::path::Path::new(&cfg.cookies_file).exists() {
-        args.splice(3..3, ["--cookies".to_string(), cfg.cookies_file.clone()]);
-    }
+    args.splice(3..3, auth_args());
     args.push(url_for_download);
 
     let mut child = Command::new("yt-dlp")
@@ -739,4 +773,21 @@ pub fn locate_outputs(video_id: &str) -> Option<(PathBuf, Option<PathBuf>)> {
         }
     }
     opus.map(|o| (o, thumb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auth_args_for;
+
+    #[test]
+    fn auth_prefers_browser_then_cookies_file() {
+        // Browser cookies win; plugin dir always appended when configured.
+        assert_eq!(
+            auth_args_for(Some("firefox"), "/nonexistent/cookies.txt", Some("/plugins")),
+            ["--cookies-from-browser", "firefox", "--plugin-dirs", "/plugins"]
+        );
+        // No browser and no cookies file on disk: no auth args.
+        assert!(auth_args_for(None, "/nonexistent/cookies.txt", None).is_empty());
+        assert!(auth_args_for(Some(""), "/nonexistent/cookies.txt", Some("")).is_empty());
+    }
 }

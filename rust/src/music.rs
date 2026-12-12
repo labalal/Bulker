@@ -325,6 +325,7 @@ fn download_batch(
                         "-o",
                     ])
                     .arg(&tmpl)
+                    .args(crate::ytdlp::auth_args())
                     .arg("--")
                     .args(other.iter().copied())
                     .status();
@@ -735,6 +736,7 @@ pub fn run_push(args: &[String]) -> i32 {
 }
 
 pub fn run_music(args: &[String]) -> i32 {
+    crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
     const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url).";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
@@ -821,6 +823,101 @@ pub fn run_music(args: &[String]) -> i32 {
                 0
             }
         }
+    }
+}
+
+/// `bulker-rs doctor`: name every part of the stack, whether it is OK, and
+/// exactly how to fix it if not. Exit 1 when a required part is missing.
+pub fn run_doctor() -> i32 {
+    crate::config::init();
+    let mut failures = 0;
+    let mut check = |ok: bool, required: bool, part: &str, hint: &str| {
+        if ok {
+            println!("  [PASS] {part}");
+        } else if required {
+            failures += 1;
+            println!("  [FAIL] {part} — fix: {hint}");
+        } else {
+            println!("  [WARN] {part} — {hint}");
+        }
+    };
+    println!("Bulker doctor:");
+    check(
+        which("yt-dlp"),
+        true,
+        "yt-dlp (YouTube downloads)",
+        "pacman -S yt-dlp / apt install yt-dlp / brew install yt-dlp, or uv tool install yt-dlp",
+    );
+    check(
+        which("ffmpeg"),
+        true,
+        "ffmpeg (tagging/thumbnails)",
+        "pacman -S ffmpeg / apt install ffmpeg / brew install ffmpeg",
+    );
+    check(
+        which("aria2c"),
+        true,
+        "aria2c (download accelerator)",
+        "pacman -S aria2 / apt install aria2 / brew install aria2",
+    );
+    check(
+        which("adb"),
+        true,
+        "adb (phone push)",
+        "pacman -S android-tools / apt install android-tools / brew install android-platform-tools",
+    );
+    check(
+        which("bun"),
+        false,
+        "bun (yt-dlp JS runtime; optional)",
+        "pacman -S bun / brew install bun — YouTube may still work without it",
+    );
+
+    let gtext = gamdl_config();
+    match gamdl_ready() {
+        Ok(()) => println!("  [PASS] gamdl auth (Apple Music)"),
+        Err(e) => {
+            println!("  [WARN] gamdl auth — {e}; fix: install gamdl (uv tool install \"gamdl[widevine]\"), then run: gamdl auth");
+        }
+    }
+    if wrapper_configured(&gtext) {
+        let up = std::net::TcpStream::connect_timeout(
+            &"127.0.0.1:8080".parse().unwrap(),
+            std::time::Duration::from_millis(800),
+        )
+        .is_ok();
+        check(up, false, "wrapper-v2 on 127.0.0.1:8080 (needed for ALAC lossless)", "start your wrapper-v2 container (docker compose up -d in wrapper-v2) — AAC works without it");
+    } else {
+        println!("  [WARN] wrapper-v2 — not configured in ~/.gamdl/config.yml; ALAC lossless will be refused by Apple (AAC still works)");
+    }
+
+    let cfg = crate::config::try_config();
+    let yt_ok = cfg.is_some_and(|c| {
+        c.youtube_cookies_from_browser.is_some()
+            || c.ytdlp_plugin_dir.is_some()
+            || std::path::Path::new(&c.cookies_file).exists()
+    });
+    check(yt_ok, false, "YouTube auth (browser cookies / PO plugin / cookies.txt)", "set YT_COOKIES_FROM_BROWSER=firefox (signed into YouTube Music there), or run `bulker-rs bridge` and send cookies from the browser extension, or export cookies.txt");
+    if let Ok(devs) = adb_devices() {
+        let connected: Vec<&str> = devs
+            .iter()
+            .filter(|(_, s)| s == "device")
+            .map(|(s, _)| s.as_str())
+            .collect();
+        if connected.is_empty() {
+            println!(
+                "  [WARN] adb device — none connected right now (only needed for `bulker-rs push`)"
+            );
+        } else {
+            println!("  [PASS] adb device: {}", connected.join(", "));
+        }
+    }
+    if failures > 0 {
+        println!("doctor: {failures} required part(s) failing — see [FAIL] lines above.");
+        1
+    } else {
+        println!("doctor: all required parts OK.");
+        0
     }
 }
 

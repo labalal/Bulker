@@ -1,6 +1,14 @@
 [build]
 rustflags = [
-    "-C", "target-cpu=native",
+    "-C", "opt-level=3",
+    "-C", "codegen-units=1",
+]
+
+# GNU ld flag: Linux only (macOS ld rejects --as-needed).
+# NOTE: no -C target-cpu=native anywhere — release binaries must be
+# portable, and native breaks the `ring` crate on Apple Silicon CI.
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
     "-C", "opt-level=3",
     "-C", "codegen-units=1",
     "-C", "link-arg=-Wl,--as-needed",

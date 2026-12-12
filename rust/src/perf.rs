@@ -214,27 +214,6 @@ pub fn normalize_string_fast(input: &str) -> String {
     result
 }
 
-/// Parallel phone scanner using rayon
-#[cfg(feature = "rayon")]
-pub mod parallel {
-    use rayon::prelude::*;
-    use super::*;
-    
-    pub fn scan_directories_parallel(
-        dirs: &[&str],
-        scanner: &crate::adb_scanner::AdbScanner,
-    ) -> anyhow::Result<Vec<crate::adb_scanner::ScannedSong>> {
-        let results: Vec<_> = dirs.par_iter()
-            .filter_map(|dir| {
-                scanner.scan_directory(dir).ok()
-            })
-            .flatten()
-            .collect();
-        
-        Ok(results)
-    }
-}
-
 /// Async batch processor for high-throughput operations
 pub struct AsyncBatchProcessor<T> {
     sender: tokio::sync::mpsc::UnboundedSender<T>,

@@ -1,8 +1,8 @@
 [package]
 name = "bulker-rs"
-version = "0.1.0"
+version = "1.2.0-beta.5"
 edition = "2021"
-description = "YouTube Music bulk audio downloader built with Axum and SQLite"
+description = "Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push to phone"
 build = "build.rs"
 
 [dependencies]
@@ -13,7 +13,6 @@ toml = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 lofty = "0.22"
 uuid = { version = "1", features = ["v4", "fast-rng"] }
-sha2 = "0.10"
 anyhow = "1"
 mimalloc = "0.1"
 rustc-hash = "2.1.3"
@@ -45,3 +44,11 @@ debug = false
 inherits = "release"
 debug = true
 strip = false
+
+[package.metadata.deb]
+name = "bulker"
+section = "sound"
+depends = "$auto, ffmpeg, aria2, yt-dlp, android-tools"
+assets = [
+  ["target/release/bulker-rs", "/usr/bin/bulker-rs", "0755"],
+]
