@@ -513,7 +513,16 @@ curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/instal
 curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh -s -- --no-deps
 ```
 
-Manual install: download `bulker-rs-linux-x86_64` or `bulker-rs-macos-arm64` from the [latest release](https://github.com/labalal/Bulker/releases), verify with the `.sha256` file, `chmod +x`, and put it on your PATH. Dependencies by hand — Arch: `sudo pacman -S yt-dlp ffmpeg aria2 android-tools`, Debian/Ubuntu: `sudo apt install yt-dlp ffmpeg aria2 android-tools`, Fedora: `sudo dnf install yt-dlp ffmpeg aria2 android-tools`, macOS: `brew install yt-dlp ffmpeg aria2 android-platform-tools`. Apple Music support additionally needs gamdl: `uv tool install "gamdl[widevine]"` (then `gamdl auth`).
+Homebrew (macOS/Linuxbrew, prebuilt binary + dependencies, no Rust needed):
+
+```bash
+brew tap labalal/bulker
+brew install bulker
+```
+
+Manual install: download `bulker-rs-linux-x86_64` or `bulker-rs-macos-arm64` from the [latest release](https://github.com/labalal/Bulker/releases), verify with the `.sha256` file, `chmod +x`, and put it on your PATH.
+
+Unofficial browser helper: [`extensions/bulker-download.user.js`](extensions/bulker-download.user.js) (install in Tampermonkey/Violentmonkey) adds a **⬇ Bulker** button on Apple Music / YouTube Music pages that copies a ready `bulker-rs music "<url>"` command to your clipboard. Dependencies by hand — Arch: `sudo pacman -S yt-dlp ffmpeg aria2 android-tools`, Debian/Ubuntu: `sudo apt install yt-dlp ffmpeg aria2 android-tools`, Fedora: `sudo dnf install yt-dlp ffmpeg aria2 android-tools`, macOS: `brew install yt-dlp ffmpeg aria2 android-platform-tools`. Apple Music support additionally needs gamdl: `uv tool install "gamdl[widevine]"` (then `gamdl auth`).
 
 Building from source (developers; `mise` is optional, plain cargo works): `cargo build --release --manifest-path rust/Cargo.toml`.
 
