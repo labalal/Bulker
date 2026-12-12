@@ -402,28 +402,143 @@ fn adb(serial: &str, args: &[&str]) -> std::process::ExitStatus {
         .unwrap_or_else(|_| std::process::exit(2))
 }
 
-/// Push `files`, each placed under the phone Music dir at its path relative
-/// to `base` (so `apple/X.m4a` stays in `Music/apple/`). Returns (pushed, failed).
-fn push_files(files: &[PathBuf], base: &Path, serial: &str) -> (usize, usize) {
-    let music = phone_music_dir().trim_end_matches('/').to_string();
-    let (mut pushed, mut failed) = (0, 0);
-    for f in files {
-        let rel = f
-            .strip_prefix(base)
-            .unwrap_or(f)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let remote = format!("{music}/{rel}");
-        let parent = remote.rsplit_once('/').map(|(p, _)| p).unwrap_or(&music);
-        let _ = adb(
-            serial,
-            &["shell", &format!("mkdir -p {}", shell_quote(parent))],
+fn adb_supports_sync() -> bool {
+    Command::new("adb")
+        .arg("help")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--sync"))
+}
+
+/// Candidate phone destinations: internal Music first, then a Music folder on
+/// each SD-card volume under /storage, discovered over adb.
+fn phone_destinations(serial: &str) -> Vec<String> {
+    let mut dests = vec![phone_music_dir().trim_end_matches('/').to_string()];
+    let vols = Command::new("adb")
+        .args(["-s", serial, "shell", "ls", "/storage"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    for v in vols.split_whitespace() {
+        if v == "emulated"
+            || v == "self"
+            || !v
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        {
+            continue;
+        }
+        let music = format!("/storage/{v}/Music");
+        let probe = format!("test -d {} && echo ok", shell_quote(&music));
+        let exists = Command::new("adb")
+            .args(["-s", serial, "shell", &probe])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ok"));
+        if exists && !dests.contains(&music) {
+            dests.push(music);
+        }
+    }
+    dests
+}
+
+/// Destination picker: --dest preset wins, non-terminal stdin gets the
+/// internal Music default, a terminal gets a numbered list (internal, SD
+/// cards, custom path).
+fn choose_dest(serial: &str, preset: Option<String>) -> String {
+    if let Some(d) = preset {
+        return d.trim_end_matches('/').to_string();
+    }
+    let dests = phone_destinations(serial);
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) || dests.len() == 1 {
+        return dests[0].clone();
+    }
+    println!("Push destination:");
+    for (i, d) in dests.iter().enumerate() {
+        println!(
+            "  {}. {d}{}",
+            i + 1,
+            if i == 0 {
+                " (internal storage)"
+            } else {
+                " (SD card)"
+            }
         );
-        let out = Command::new("adb")
-            .args(["-s", serial, "push"])
-            .arg(f)
-            .arg(&remote)
-            .output();
+    }
+    println!("  {}. custom path...", dests.len() + 1);
+    loop {
+        match read_line(&format!(
+            "Choose 1-{} (Enter = internal Music): ",
+            dests.len() + 1
+        ))
+        .as_deref()
+        {
+            None | Some("") | Some("1") => return dests[0].clone(),
+            Some(s) => {
+                if let Ok(n) = s.parse::<usize>() {
+                    if (2..=dests.len()).contains(&n) {
+                        return dests[n - 1].clone();
+                    }
+                    if n == dests.len() + 1 {
+                        if let Some(p) =
+                            read_line("Folder on phone (e.g. /storage/XXXX-XXXX/Music): ")
+                        {
+                            if p.starts_with('/') {
+                                return p.trim_end_matches('/').to_string();
+                            }
+                        }
+                        println!("  needs an absolute path, try again.");
+                        continue;
+                    }
+                }
+                println!("  '{s}' is not a valid choice, try again.");
+            }
+        }
+    }
+}
+
+/// Push `files`, each placed under `dest` at its path relative to `base`
+/// (so `apple/X.m4a` stays in `Music/apple/`). All parent dirs are created in
+/// ONE adb shell call, and `--sync` (when the installed adb supports it)
+/// skips files already on the phone with matching timestamps — re-pushes of
+/// a folder are then nearly free. Returns (pushed, failed).
+fn push_files(files: &[PathBuf], base: &Path, serial: &str, dest: &str) -> (usize, usize) {
+    let music = dest.trim_end_matches('/').to_string();
+    let rels: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.strip_prefix(base)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let mut parents: Vec<String> = rels
+        .iter()
+        .map(|r| match r.rsplit_once('/') {
+            Some((p, _)) => format!("{music}/{p}"),
+            None => music.clone(),
+        })
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let mkdir = format!(
+        "mkdir -p {}",
+        parents
+            .iter()
+            .map(|p| shell_quote(p))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let _ = adb(serial, &["shell", &mkdir]);
+    let sync = adb_supports_sync();
+    let (mut pushed, mut failed) = (0, 0);
+    for (f, rel) in files.iter().zip(&rels) {
+        let remote = format!("{music}/{rel}");
+        let mut cmd = Command::new("adb");
+        cmd.args(["-s", serial]);
+        if sync {
+            cmd.arg("--sync");
+        }
+        let out = cmd.arg("push").arg(f).arg(&remote).output();
         match out {
             Ok(o) if o.status.success() => {
                 println!("pushed: {rel}");
@@ -555,7 +670,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
 }
 
 pub fn run_push(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: bulker-rs push [--device SERIAL] [--dry-run] [DIR]   (DIR defaults to ~/MusicDownloads)";
+    const USAGE: &str = "usage: bulker-rs push [--device SERIAL] [--dest DIR] [--dry-run] [DIR]   (DIR defaults to ~/MusicDownloads; dest defaults to phone Music, picker offers SD-card volumes on a terminal)";
     let o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -563,11 +678,19 @@ pub fn run_push(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let dir = if let Some(d) = o.rest.first() {
+    let mut dir = if let Some(d) = o.rest.first() {
         PathBuf::from(d)
     } else {
-        o.dir
+        o.dir.clone()
     };
+    // Local folder picker (terminal only): Enter keeps the default folder.
+    if o.rest.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        if let Some(p) = read_line(&format!("Source folder [{}]: ", dir.display())) {
+            if !p.is_empty() {
+                dir = PathBuf::from(p);
+            }
+        }
+    }
     if !dir.is_dir() {
         eprintln!("Source folder not found: {}", dir.display());
         return 1;
@@ -577,8 +700,12 @@ pub fn run_push(args: &[String]) -> i32 {
         println!("No audio files in {}.", dir.display());
         return 0;
     }
+    let dest_hint = o
+        .dest
+        .clone()
+        .unwrap_or_else(|| phone_music_dir().trim_end_matches('/').to_string());
     println!(
-        "{} audio file(s) in {} -> phone Music/",
+        "{} audio file(s) in {} -> {dest_hint}/",
         files.len(),
         dir.display()
     );
@@ -595,7 +722,8 @@ pub fn run_push(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let (pushed, failed) = push_files(&files, &dir, &serial);
+    let dest = choose_dest(&serial, o.dest);
+    let (pushed, failed) = push_files(&files, &dir, &serial, &dest);
     println!(
         "Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music."
     );
@@ -684,7 +812,8 @@ pub fn run_music(args: &[String]) -> i32 {
             1
         }
         Ok(serial) => {
-            let (pushed, failed) = push_files(&session, &o.dir, &serial);
+            let dest = choose_dest(&serial, o.dest);
+            let (pushed, failed) = push_files(&session, &o.dir, &serial, &dest);
             println!("Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music.");
             if failed > 0 || !all_ok {
                 1
@@ -764,6 +893,14 @@ mod tests {
         );
         assert!(resolve_device(None, &dev(&[("a", "device"), ("b", "device")])).is_err());
         assert!(resolve_device(None, &dev(&[])).is_err());
+    }
+
+    #[test]
+    fn dest_preset_wins_without_device() {
+        assert_eq!(
+            choose_dest("unused", Some("/storage/1234-5678/Music/".into())),
+            "/storage/1234-5678/Music"
+        );
     }
 
     #[test]
