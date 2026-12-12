@@ -3,7 +3,7 @@
 # its SHA-256, installs it, and (best effort) installs runtime dependencies:
 # yt-dlp, ffmpeg, aria2c, adb. gamdl is optional (--with-gamdl).
 #
-#   curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/install.sh | sh
 #   ./install.sh [--system] [--no-deps] [--with-gamdl] [--version vX.Y.Z]
 #
 # Default install prefix is ~/.local (no sudo). --system installs to
@@ -11,7 +11,7 @@
 set -eu
 
 REPO="labalal/Bulker"
-VERSION="${BULKER_VERSION:-v1.2.0-beta.4}"
+VERSION="${BULKER_VERSION:-v1.2.0-beta.5}"
 PREFIX="$HOME/.local"
 SYSTEM=0
 DEPS=1

@@ -1,6 +1,6 @@
 [package]
 name = "bulker-rs"
-version = "1.2.0-beta.4"
+version = "1.2.0-beta.5"
 edition = "2021"
 description = "Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push to phone"
 build = "build.rs"

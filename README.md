@@ -504,13 +504,13 @@ End users don't need Rust or mise — grab the prebuilt binary and let the insta
 
 ```bash
 # Linux / macOS, user install to ~/.local/bin (no sudo):
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh -- --with-gamdl
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/install.sh | sh -- --with-gamdl
 
 # System-wide to /usr/local/bin:
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sudo sh -s -- --system --with-gamdl
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/install.sh | sudo sh -s -- --system --with-gamdl
 
 # Binary only, no dependency changes:
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.4/install.sh | sh -s -- --no-deps
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/install.sh | sh -s -- --no-deps
 ```
 
 Homebrew (macOS/Linuxbrew, prebuilt binary + dependencies, no Rust needed):
