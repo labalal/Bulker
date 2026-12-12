@@ -48,7 +48,7 @@ strip = false
 [package.metadata.deb]
 name = "bulker"
 section = "sound"
-depends = "$auto"
+depends = "$auto, ffmpeg, aria2, yt-dlp, android-tools"
 assets = [
   ["target/release/bulker-rs", "/usr/bin/bulker-rs", "0755"],
 ]
