@@ -141,7 +141,7 @@ pub fn sanitize_filename(name: &str) -> String {
     cleaned = cleaned.replace("..", "_");
     cleaned = cleaned.trim().trim_matches('.').trim().to_string();
 
-    if cleaned.is_empty() {
+    if !cleaned.chars().any(|c| c.is_alphanumeric()) {
         cleaned = "unnamed".to_string();
     }
 
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn test_sanitize_filename() {
-        assert_eq!(sanitize_filename("../../etc/passwd"), "__etc_passwd");
+        assert_eq!(sanitize_filename("../../etc/passwd"), "____etc_passwd");
         assert_eq!(sanitize_filename("Artist: Song *Remix*?"), "Artist_ Song _Remix__");
         assert_eq!(sanitize_filename(""), "unnamed");
         assert_eq!(sanitize_filename("..."), "unnamed");

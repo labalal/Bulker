@@ -95,7 +95,7 @@ impl<K: Hash + Eq + Clone, V: Clone> FastCache<K, V> {
     pub fn new(capacity: usize) -> Self {
         Self {
             entries: RwLock::new(FxHashMap::default()),
-            capacity: capacity.max(16),
+            capacity: capacity.max(1),
             clock: AtomicUsize::new(1),
         }
     }
