@@ -508,12 +508,20 @@ mise run server          # http://127.0.0.1:8000
 cargo run
 ```
 
+### Apple Music codecs (gamdl)
+
+Apple URLs go through [gamdl](https://github.com/glomatico/gamdl) 4.x (on Arch: `uv tool install "gamdl[widevine]"` — there is no official pacman package). `--apple-codec` accepts `aac` (256 kbps, default), `atmos`, `alac` (best lossless tier), `alac-lossless` (≤48 kHz) and `alac-hires` (>48 kHz, up to 24-bit/192 kHz); `--apple-priority alac,aac` falls back per track. There is no "10-bit" audio tier — bit depth for lossless tops out at 24-bit.
+
+**ALAC requires wrapper-v2**: Apple refuses lossless licenses to plain token/Widevine auth. Run [wrapper-v2](https://github.com/glomatico/wrapper-v2) in Docker (`./tools/build-docker.sh "<your Apple Music 3.6.0-beta build 1109 .apk>" --arch x86_64 && docker compose up -d`, binds `127.0.0.1:8080`), point `auth.wrapper_url` in `~/.gamdl/config.yml` at it, and gamdl handles FairPlay/Temari decryption locally. AAC works with cookies/token alone. gamdl 4 downloads with a native concurrent segment streamer (`--segments` here maps to `--segment-concurrency`); aria2c is not used on this path.
+
 ### Queue Downloads
 ```bash
 # Interactive download loop (replaces music-tui.sh; no gum needed):
 # paste URL(s) -> gamdl for Apple Music / yt-dlp (flac|opus|mp3|m4a) for the rest -> one push prompt
 cargo run -- music
 cargo run -- music "https://music.apple.com/us/album/x/123" --format opus --no-push
+cargo run -- music "https://music.apple.com/us/album/x/123" --apple-codec alac-hires --no-push    # lossless (needs wrapper-v2, see below)
+cargo run -- music "https://music.apple.com/us/album/x/123" --apple-priority alac,aac --no-push   # lossless when available, AAC fallback per track
 
 # Push a folder to the phone's Music/ over adb (replaces push-music.sh):
 cargo run -- push --dry-run        # list what would be pushed

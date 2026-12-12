@@ -106,27 +106,65 @@ fn which(prog: &str) -> bool {
     })
 }
 
-/// gamdl token check, same keys the shell script grepped for in
-/// ~/.gamdl/config.yml, without needing a YAML/regex dependency.
-fn token_present(config_text: &str) -> bool {
+/// gamdl song codecs (`gamdl rip --song-codec` in gamdl 4.x). ALAC tiers are
+/// lossless Apple streams; requesting them needs wrapper-v2 (see below).
+const APPLE_CODECS: &[&str] = &[
+    "aac",
+    "aac-he",
+    "aac-binaural",
+    "aac-downmix",
+    "aac-he-binaural",
+    "aac-he-downmix",
+    "aac-web",
+    "aac-he-web",
+    "atmos",
+    "ac3",
+    "alac",
+    "alac-lossless",
+    "alac-hires",
+];
+
+fn is_alac(codec: &str) -> bool {
+    codec.starts_with("alac")
+}
+
+/// True when any of `keys` appears in gamdl's YAML config with a non-empty,
+/// non-null value. Same keys the shell script grepped for, without a YAML dep.
+fn config_key_nonempty(config_text: &str, keys: &[&str]) -> bool {
     config_text.lines().any(|line| {
         let Some((k, v)) = line.split_once(':') else {
             return false;
         };
-        matches!(
-            k.trim().trim_matches(['"', '\'']).to_lowercase().as_str(),
-            "media_user_token" | "media-user-token" | "cookies_path"
-        ) && !v.trim().trim_matches(['"', '\'']).is_empty()
+        let key = k.trim().trim_matches(['"', '\'']).to_lowercase();
+        let val = v.trim().trim_matches(['"', '\'']);
+        keys.contains(&key.as_str()) && !val.is_empty() && val != "null"
     })
+}
+
+fn token_present(config_text: &str) -> bool {
+    config_key_nonempty(
+        config_text,
+        &["media_user_token", "media-user-token", "cookies_path"],
+    )
+}
+
+/// Wrapper-v2 mode is what makes ALAC possible: gamdl gets FairPlay/Temari
+/// decryption contexts from a local wrapper-v2 server (Docker, default
+/// http://127.0.0.1:8080). With token/Widevine alone Apple refuses lossless.
+fn wrapper_configured(config_text: &str) -> bool {
+    config_key_nonempty(config_text, &["wrapper_url", "wrapper-url"])
+}
+
+fn gamdl_config() -> String {
+    std::fs::read_to_string(home_dir().join(".gamdl/config.yml")).unwrap_or_default()
 }
 
 fn gamdl_ready() -> Result<(), String> {
     if !which("gamdl") {
         return Err("gamdl not installed".into());
     }
-    let cfg = home_dir().join(".gamdl/config.yml");
-    let ok = std::fs::read_to_string(&cfg).is_ok_and(|t| token_present(&t));
-    if !ok {
+    let text = gamdl_config();
+    if !token_present(&text) && !wrapper_configured(&text) {
         return Err("gamdl not authenticated — run 'gamdl auth' in a terminal first".into());
     }
     Ok(())
@@ -167,10 +205,34 @@ fn choose_format() -> Option<&'static str> {
     }
 }
 
+fn choose_apple_codec() -> &'static str {
+    println!("Apple Music codec:");
+    println!("  1. aac (256 kbps, default)");
+    println!("  2. alac (best lossless tier available)");
+    println!("  3. alac-lossless (<=48 kHz)");
+    println!("  4. alac-hires (>48 kHz, up to 24-bit/192 kHz)");
+    loop {
+        match read_line("Choose 1-4 (Enter = aac): ").as_deref() {
+            None | Some("") | Some("1") => return "aac",
+            Some("2") => return "alac",
+            Some("3") => return "alac-lossless",
+            Some("4") => return "alac-hires",
+            Some(other) => println!("  '{other}' is not 1-4, try again."),
+        }
+    }
+}
+
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
-fn download_batch(urls: &[String], dir: &Path, format: Option<&str>) -> (bool, Vec<PathBuf>) {
+fn download_batch(
+    urls: &[String],
+    dir: &Path,
+    format: Option<&str>,
+    apple_codec: Option<&str>,
+    apple_priority: Option<&str>,
+    segments: Option<u64>,
+) -> (bool, Vec<PathBuf>) {
     let (bad, good): (Vec<_>, Vec<_>) = urls.iter().partition(|u| !valid_url(u));
     for u in &bad {
         eprintln!("skipping invalid URL: {u}");
@@ -189,13 +251,45 @@ fn download_batch(urls: &[String], dir: &Path, format: Option<&str>) -> (bool, V
             Ok(()) => {
                 let out = dir.join("apple");
                 let _ = std::fs::create_dir_all(&out);
-                println!("[Apple Music -> gamdl AAC]");
-                let st = Command::new("gamdl")
-                    .args(["rip", "--output-dir"])
-                    .arg(&out)
-                    .args(["--song-codec", "aac"])
-                    .args(apple.iter().copied())
-                    .status();
+                // Exact codec, or ordered fallback priority, or gamdl default (aac).
+                // gamdl 4 has a native segment streamer, so no aria2c/yt-dlp is
+                // involved on this path; --segment-concurrency is its equivalent.
+                let mut cmd = Command::new("gamdl");
+                cmd.args(["rip", "--output-dir"]).arg(&out);
+                let label: String = match (apple_codec, apple_priority) {
+                    (_, Some(p)) => {
+                        cmd.args(["--song-codec-priority", p]);
+                        p.to_string()
+                    }
+                    (Some(c), None) => {
+                        cmd.args(["--song-codec", c]);
+                        c.to_string()
+                    }
+                    (None, None) => {
+                        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            let c = choose_apple_codec();
+                            cmd.args(["--song-codec", c]);
+                            c.to_string()
+                        } else {
+                            cmd.args(["--song-codec", "aac"]);
+                            "aac".to_string()
+                        }
+                    }
+                };
+                if let Some(n) = segments {
+                    cmd.args(["--segment-concurrency", &n.to_string()]);
+                }
+                let wants_alac = is_alac(&label);
+                if wants_alac && !wrapper_configured(&gamdl_config()) {
+                    eprintln!(
+                        "warning: ALAC requested but no wrapper_url in ~/.gamdl/config.yml — \
+                         Apple usually refuses lossless licenses without wrapper-v2 \
+                         (Docker + Apple Music 3.6.0-beta build 1109 package). Trying anyway; \
+                         use --apple-priority alac,aac to fall back to AAC per track."
+                    );
+                }
+                println!("[Apple Music -> gamdl {label}]");
+                let st = cmd.args(apple.iter().copied()).status();
                 ok &= matches!(st, Ok(s) if s.success());
                 if !ok {
                     eprintln!("gamdl failed: {st:?}");
@@ -373,6 +467,10 @@ struct Opts {
     dir: PathBuf,
     device: Option<String>,
     format: Option<&'static str>,
+    apple_codec: Option<&'static str>,
+    apple_priority: Option<String>,
+    segments: Option<u64>,
+    dest: Option<String>,
     push: Option<bool>, // None = ask at the end
     dry_run: bool,
     rest: Vec<String>,
@@ -383,6 +481,10 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
         dir: download_dir(),
         device: None,
         format: None,
+        apple_codec: None,
+        apple_priority: None,
+        segments: None,
+        dest: None,
         push: None,
         dry_run: false,
         rest: Vec::new(),
@@ -406,6 +508,41 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
                         .ok_or_else(|| format!("unknown --format '{f}' (flac|opus|mp3|m4a)"))?,
                 );
             }
+            "--apple-codec" => {
+                let c = take("--apple-codec")?;
+                o.apple_codec = Some(
+                    APPLE_CODECS
+                        .iter()
+                        .find(|n| **n == *c)
+                        .copied()
+                        .ok_or_else(|| {
+                            format!(
+                                "unknown --apple-codec '{c}' (one of {})",
+                                APPLE_CODECS.join("|")
+                            )
+                        })?,
+                );
+            }
+            "--apple-priority" => {
+                let p = take("--apple-priority")?;
+                for tok in p.split(',') {
+                    if !APPLE_CODECS.contains(&tok.trim()) {
+                        return Err(format!(
+                            "unknown codec '{tok}' in --apple-priority (one of {})",
+                            APPLE_CODECS.join("|")
+                        ));
+                    }
+                }
+                o.apple_priority = Some(p.clone());
+            }
+            "--segments" => {
+                let n = take("--segments")?;
+                o.segments = Some(
+                    n.parse()
+                        .map_err(|_| format!("--segments needs an integer, got '{n}'"))?,
+                );
+            }
+            "--dest" => o.dest = Some(take("--dest")?.clone()),
             "--push" => o.push = Some(true),
             "--no-push" => o.push = Some(false),
             "--dry-run" => o.dry_run = true,
@@ -470,7 +607,7 @@ pub fn run_push(args: &[String]) -> i32 {
 }
 
 pub fn run_music(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt.";
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url).";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -498,7 +635,14 @@ pub fn run_music(args: &[String]) -> i32 {
                 Some(s) => s.split_whitespace().map(str::to_string).collect(),
             }
         };
-        let (ok, files) = download_batch(&batch, &o.dir, o.format);
+        let (ok, files) = download_batch(
+            &batch,
+            &o.dir,
+            o.format,
+            o.apple_codec,
+            o.apple_priority.as_deref(),
+            o.segments,
+        );
         all_ok &= ok;
         for f in files {
             if seen.insert(f.clone()) {
@@ -570,6 +714,14 @@ mod tests {
         assert!(valid_url("https://youtu.be/x"));
         assert!(!valid_url("--exec=whoami"));
         assert!(!valid_url("not a url"));
+    }
+
+    #[test]
+    fn gamdl_wrapper_detection() {
+        assert!(wrapper_configured("  wrapper_url: http://127.0.0.1:8080\n"));
+        assert!(!wrapper_configured("  wrapper_url: null\n"));
+        assert!(!wrapper_configured("  media_user_token: abc\n"));
+        assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
     }
 
     #[test]
