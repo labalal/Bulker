@@ -128,6 +128,20 @@ fn is_alac(codec: &str) -> bool {
     codec.starts_with("alac")
 }
 
+/// Extra gamdl args for ALAC labels: force wrapper (Temari) auth. Verified
+/// 2026-12-14: with `auth.mode: media-user-token` in gamdl's config an ALAC
+/// attempt dies with `DrmLicenseError: Unable to obtain or process DRM
+/// license` and never contacts the wrapper; `--auth-mode wrapper` is what
+/// makes lossless licences work. AAC labels keep gamdl's configured
+/// default auth (token/cookies), which works without a running wrapper.
+fn gamdl_auth_args(label: &str) -> Vec<String> {
+    if is_alac(label) {
+        vec!["--auth-mode".into(), "wrapper".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// True when any of `keys` appears in gamdl's YAML config with a non-empty,
 /// non-null value. Same keys the shell script grepped for, without a YAML dep.
 fn config_key_nonempty(config_text: &str, keys: &[&str]) -> bool {
@@ -346,13 +360,15 @@ fn download_batch(
                 if let Some(n) = segments {
                     cmd.args(["--segment-concurrency", &n.to_string()]);
                 }
+                cmd.args(gamdl_auth_args(&label));
                 let wants_alac = is_alac(&label);
                 if wants_alac && !wrapper_configured(&gamdl_config()) {
                     eprintln!(
                         "warning: ALAC requested but no wrapper_url in ~/.gamdl/config.yml — \
                          Apple usually refuses lossless licenses without wrapper-v2 \
-                         (Docker + Apple Music 3.6.0-beta build 1109 package). Trying anyway; \
-                         use --apple-priority alac,aac to fall back to AAC per track."
+                         (Docker + Apple Music 3.6.0-beta build 1109 package). Forcing \
+                         --auth-mode wrapper anyway; use --apple-priority alac,aac to \
+                         fall back to AAC per track."
                     );
                 }
                 println!("[Apple Music -> gamdl {label}]");
@@ -1050,6 +1066,18 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn gamdl_wrapper_auth_gating() {
+        // ALAC labels (incl. priority lists starting with alac) must force
+        // wrapper auth; AAC labels keep gamdl's configured default mode.
+        assert_eq!(gamdl_auth_args("alac"), ["--auth-mode", "wrapper"]);
+        assert_eq!(gamdl_auth_args("alac-hires"), ["--auth-mode", "wrapper"]);
+        assert_eq!(gamdl_auth_args("alac,aac"), ["--auth-mode", "wrapper"]);
+        assert!(gamdl_auth_args("aac").is_empty());
+        assert!(gamdl_auth_args("aac,alac").is_empty());
+        assert!(gamdl_auth_args("atmos").is_empty());
     }
 
     #[test]

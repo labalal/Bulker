@@ -66,6 +66,47 @@ build instead of the live-unverified arm64 one. If the bundle file is
 downloaded directly to the PC it does not need to be installed on the
 phone at all — pass the `.apkm` to `build-docker.sh`.
 
+### Verified working (2026-12-14, later same day)
+
+1. **File acquired and pre-verified:** the 1109 BUNDLE 4 `.apkm`
+   (base + arm64_v8a + x86_64 + mdpi/xxhdpi splits) was downloaded to
+   `~/Downloads`. A host-side check reproduced the profile pins
+   exactly: base/split manifest SHA-256 and all 17 Apple library
+   SHA-256s matched `apple-music-1109-x86_64.json` → PASS before any
+   Docker work.
+2. **Docker access:** user added to the `docker` group
+   (`sudo usermod -aG docker`); agent shells used `newgrp docker`
+   to pick the group up without a re-login (`sg` is not installed;
+   user's shell is fish, so scripts must be handed to `bash`
+   explicitly under newgrp).
+3. **Build + start:** `./tools/build-docker.sh <bundle>.apkm --arch
+   x86_64` → `docker compose up -d`. `/health` ok (1.0.1), `/info`
+   profile `apple-music-1109-x86_64`, bound `127.0.0.1:8080`.
+4. **Login (the dialog bug and its workaround):** first login
+   attempts failed with `authentication_failed` /
+   `session.auth_diagnostic … callback_failure=unhandled_dialog,
+   unmatched_dialogs=1, hsa2_requested=false` — the worker's dialog
+   handler only answers the `"Sign In"` dialog (see
+   `native/session.cpp` `dialog_impl`); SMS-2FA accounts without a
+   trusted Apple device hit an extra dialog first. The account's
+   credentials were correct (browser sign-in reached the SMS 2FA
+   step). After **completing browser 2FA at music.apple.com** and
+   retrying, login reached `{"kind":"two_factor","status":
+   "challenge","challenge_id":"1"}`; submitting the SMS code via
+   `POST /session/challenge` produced `session.authenticated`
+   (`/session` → `{"state":"authenticated", …}`).
+5. **First ALAC attempt failed for a different reason:**
+   `DrmLicenseError: Unable to obtain or process DRM license` with no
+   wrapper traffic — gamdl config had `auth.mode: media-user-token`,
+   so gamdl never used the wrapper. Direct gamdl with
+   `--auth-mode wrapper` succeeded immediately. Bulker now forces
+   `--auth-mode wrapper` for ALAC-prefixed codec labels (and
+   `alac,…` priority lists), so `bulker-rs music --apple-codec alac`
+   works end-to-end; AAC labels keep the configured token auth.
+6. **Proof:** Coldplay *Yellow* (single) via Bulker → `.m4a`
+   verified by ffprobe: `alac`, 44100 Hz, s16p (16-bit), ~1003 kb/s,
+   full 4:26. Wrapper served `/playback` (+ context) with 200s.
+
 **Where the exact build can (and cannot) come from — checked
 2026-12-14:** joining the Play beta track does **not** work for this:
 the track now serves 7.1.0-beta, and Google Play only ever distributes
@@ -141,6 +182,8 @@ bulker-rs music "<apple-url>" --apple-codec aac --no-push               # no wra
 | `doctor` wrapper WARN, curl refused | Wrapper not running → step 2; check `docker compose ps`, `docker compose logs` |
 | Wrapper up, `bulker-rs doctor` still WARN | `wrapper_url` host/port ≠ where wrapper listens → doctor now probes the **configured** URL; align config and compose binding (keep it loopback) |
 | gamdl: licence/stream errors on ALAC, AAC works | Session not logged in / expired in wrapper → `curl /session`, redo login+2FA; do **not** `docker compose down -v` (destroys device identity + cached session) |
+| `DrmLicenseError: Unable to obtain or process DRM license` on ALAC, no wrapper traffic in its logs | gamdl is using `auth.mode: media-user-token` (Widevine) which Apple refuses for lossless. Bulker forces `--auth-mode wrapper` for ALAC labels; direct gamdl needs the flag (or `auth.mode: wrapper` in config) |
+| `authentication_failed` with `unhandled_dialog` in wrapper logs on first login | SMS-2FA account hits a dialog the worker can't answer (only `"Sign In"` is handled). Complete browser 2FA at music.apple.com first, then retry login; submit the SMS code via `/session/challenge` when `status:"challenge"` appears |
 | gamdl: version complaint | wrapper must be 1.x (`>=1.0.0,<2.0.0`) → rebuild from a 1.0.1+ checkout |
 | `docker: permission denied` | User not in `docker` group → step 0 + re-login |
 | Build rejects the package | Must be Apple Music **3.6.0-beta, build 1109**, ABI matching `--arch`; the helper verifies manifests + native-library hashes, it does not download Apple packages for you |

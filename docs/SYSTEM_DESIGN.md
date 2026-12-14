@@ -111,6 +111,10 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
    If the requested/priority label starts with `alac` and no `wrapper_url`
    is configured, warn loudly but still try (Apple usually refuses the
    lossless licence; `--apple-priority alac,aac` is the safe form).
+   For ALAC labels Bulker also forces `--auth-mode wrapper`: verified
+   2026-12-14 that gamdl's configured `media-user-token` mode gets a
+   `DrmLicenseError` for lossless and never contacts the wrapper, while
+   wrapper auth succeeds. AAC labels keep gamdl's configured auth.
 5. Other batch → format from `--format flac|opus|mp3|m4a` or interactive
    chooser → `yt-dlp -x --audio-format <fmt> --audio-quality 0
    --restrict-filenames -o <dir>/%(title)s [%(id)s].%(ext)s <auth_args> -- <urls…>`.

@@ -133,12 +133,15 @@ ADR-1 (server removal without engine cleanup):
   (wrong: unused by live paths), wrapper WARN (configured but nothing
   listening), YouTube-auth WARN, no adb device. Post-fix: aria2c is a
   warning and the wrapper probe uses the configured host/port.
-- ALAC live test — **not run**: wrapper-v2 checkout now present
-  (`~/wrapper-v2` @ `c87379d`, only build-1109 profiles), but the
-  connected phone carries Apple Music 7.0.3/1626 (pin is 3.6.0-beta/
-  1109, hash-verified), nothing listens on the wrapper endpoint, and
-  the user is not in the `docker` group. See APPLE_ALAC.md
-  ("Update — phone connected") for the exact unblock steps.
+- ALAC live test — **PASSED 2026-12-14**: exact 1109 bundle acquired
+  (hash pre-check vs profile: all PASS), wrapper built (`--arch
+  x86_64`) and started, login authenticated after browser-2FA +
+  retry + `/session/challenge` (first attempts hit the worker's
+  `unhandled_dialog` limitation for SMS-2FA accounts). Coldplay
+  *Yellow* downloaded through Bulker as genuine ALAC
+  (44.1 kHz/16-bit, ffprobe-verified). Bulker now forces
+  `--auth-mode wrapper` for ALAC labels. See APPLE_ALAC.md
+  ("Verified working").
 - aria2c (`music --aria2c`) — **verified end-to-end 2026-12-14**:
   mise cannot provide aria2c (not in its registry; upstream ships no
   prebuilt Linux binary), so 1.37.0 was built from source into
