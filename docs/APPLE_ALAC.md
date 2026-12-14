@@ -54,6 +54,18 @@ rest is mechanical: pull splits → bundle `.apkm` → `build-docker.sh` →
 `docker compose up -d` → health checks → your login+2FA → ALAC test
 download with `ffprobe` proof.
 
+**Variant selection (if sourcing the file from an APK archive):**
+build **1109** corresponds to exactly one listed variant —
+`3.6.0-beta BUNDLE 4 S, build 1109, 17 Jun 2021, arm64-v8a + x86_64,
+160–480dpi`. Neighbouring builds (1090/1095/1108/1111/1112/1114/1115)
+fail the profile hashes regardless of ABI/DPI fit. The 1109 bundle
+matches the connected SM-A176B (arm64-v8a; density 450 physical /
+420 override, xxhdpi bucket ≤ 480) and additionally contains an
+x86_64 split, enabling the upstream-validated `--arch x86_64` wrapper
+build instead of the live-unverified arm64 one. If the bundle file is
+downloaded directly to the PC it does not need to be installed on the
+phone at all — pass the `.apkm` to `build-docker.sh`.
+
 **Where the exact build can (and cannot) come from — checked
 2026-12-14:** joining the Play beta track does **not** work for this:
 the track now serves 7.1.0-beta, and Google Play only ever distributes
