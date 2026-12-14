@@ -47,14 +47,31 @@ change — the runbook below is the whole fix.
 - Docker is still permission-denied for this user (not in the `docker`
   group; no passwordless sudo), independent of the version blocker.
 
-Remaining user-side actions, in order: (1) install the **3.6.0-beta**
-build on the phone (Play Store → Apple Music → join beta track if open
-in your region), or provide an authorized build-1109 package from an
-x86_64 source for the validated path; (2) `sudo usermod -aG docker
-"$USER"` and re-login, verify with `docker ps`. After both, the rest is
-mechanical: pull splits → bundle `.apkm` → `build-docker.sh` →
+Remaining user-side actions, in order: (1) obtain an authorized copy of
+the exact **3.6.0-beta build 1109** package; (2) `sudo usermod -aG
+docker "$USER"` and re-login, verify with `docker ps`. After both, the
+rest is mechanical: pull splits → bundle `.apkm` → `build-docker.sh` →
 `docker compose up -d` → health checks → your login+2FA → ALAC test
 download with `ffprobe` proof.
+
+**Where the exact build can (and cannot) come from — checked
+2026-12-14:** joining the Play beta track does **not** work for this:
+the track now serves 7.1.0-beta, and Google Play only ever distributes
+the latest beta build, never a historical one, so 1109 is no longer
+obtainable from Google at all. Apple and the wrapper-v2 project do not
+host or link the package (upstream policy, unchanged). The remaining
+legitimate sources are: (a) any device you own that still has
+3.6.0-beta/1109 installed and was never updated — extract it with
+`adb shell pm path` + `adb pull` as above; or (b) a copy preserved by a
+user who extracted it while the 3.6 betas were current (wrapper-v2
+issue threads reference such locally-held 1090/1109 APKM files).
+Whichever route, the file is self-verifying: `prepare_rootfs.py`
+checks the pinned base/split manifest SHA-256s and every Apple library
+SHA-256 in the profile, so a genuine build-1109 package passes and
+anything else fails the build before any of it runs. Until an exact
+package (or an upstream profile for a current build) is available,
+AAC via gamdl token/cookies remains the working Apple path:
+`bulker-rs music <url> --apple-codec aac`.
 
 ## Runbook (upstream-verified, wrapper-v2 1.x + gamdl 4.x)
 
