@@ -180,7 +180,16 @@ iff a *required* item failed. Doctor never downloads anything.
 - `queue-from-file <ids.txt>`: resolves each bare ID via
   `search_videos` and inserts rows into the `items` table. **Dead end:**
   nothing consumes that queue any more (the old worker pool was removed
-  with the web server). Delete or wire it — FEATURES.md P1.
+  with the web server). Superseded by the persistent `queue` command —
+  delete in the same cleanup as FEATURES.md P0-2.
+- `queue <add|list|run|remove|clear>`: **persistent resumable queue**
+  (2026-12-14). Entries are JSON lines in `queue.jsonl` next to
+  `queue.db` (`BULKER_QUEUE_FILE` overrides). `add` validates/dedupes
+  (also `--file` import); `run` feeds each URL through the normal
+  `download_batch` router one at a time and **re-saves the queue after
+  every item** (finished items removed, failures kept) via atomic
+  temp-file+rename saves — interrupting a run resumes at the next
+  pending item. One push prompt at the end, same as `music`.
 - `archive-tui` / `plugin-tui`: ratatui selection screens; archive
   actions beyond selection are unimplemented.
 

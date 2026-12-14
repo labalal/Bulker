@@ -25,7 +25,8 @@ removed in `929282b`). Legend: ✅ live · ⚠️ exists but unreachable/partial
 | No-args TUI menu | `bulker-rs` | 1 download · 2 push · 3 library · 4 bridge · 5 doctor |
 | Archive browser (selection only) | `bulker-rs archive-tui` | Scans archive dir w/ lofty tags, multi-select. Actions are TODO stubs |
 | Plugin browser | `bulker-rs plugin-tui` | Lists TOML plugins from `plugins_example/` layout; manager itself is dead-wired (below) |
-| Queue-from-file (enqueue only) | `bulker-rs queue-from-file <ids.txt>` | Resolves IDs and inserts `items` rows — nothing downloads them (below) |
+| Persistent resumable queue | `bulker-rs queue add/list/run/remove/clear` | JSONL queue (`queue.jsonl`); per-item persist during `run` so interrupts resume cleanly; `--file` import with dedupe/validation |
+| Queue-from-file (enqueue only, legacy) | `bulker-rs queue-from-file <ids.txt>` | Resolves IDs and inserts `items` rows — nothing downloads them; superseded by `queue` above |
 | Packaging | `install.sh`, Homebrew/AUR/APKBUILD/deb, tag-triggered release CI | Linux x86_64 + macOS arm64 binaries with checksums |
 
 ## 2. Exists on disk but NOT working (⚠️ decide: wire it or delete it)

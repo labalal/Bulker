@@ -95,6 +95,18 @@ bulker-rs music
 Albums and playlists work with a single paste (34-track albums included).
 Add `--no-push` to skip the phone prompt.
 
+**Queue for later (persistent & resumable):** collect links now, download when ready — even across terminal closes/reboots:
+
+```bash
+bulker-rs queue add "https://music.youtube.com/watch?v=…" "https://music.apple.com/…"
+bulker-rs queue add --file links.txt        # one URL per line, # comments allowed
+bulker-rs queue list                        # numbered pending items
+bulker-rs queue run --format opus           # downloads in order; each finished item is removed instantly
+bulker-rs queue remove 2                    # drop item #2 · queue clear empties all
+```
+
+Queue lives in `queue.jsonl` next to `queue.db` (human-editable). If a run is interrupted, finished songs stay finished and the rest stay queued — just run `queue run` again. Duplicate/invalid lines are skipped when adding.
+
 ## 5. Where files go — organization & thumbnails
 
 Everything lands in `~/MusicDownloads/` (override with `--dir`):
@@ -147,3 +159,28 @@ browser extension, and docs (this repo). Releases are built by CI on
 Release smoke test: fresh install → `bulker-rs doctor` → YouTube
 `check` → one AAC + one ALAC download → ffprobe verifies codec/rate
 and embedded picture → `bulker-rs push --dry-run`.
+
+**How one-binary shipping works today:** Bulker itself is a single
+Rust binary (SQLite compiled in, no runtime files). CI on every `v*`
+tag builds `bulker-rs-linux-x86_64` and `bulker-rs-macos-arm64` plus
+`.sha256` files and attaches them to the GitHub Release. All three
+install paths deliver that same file: `install.sh` (verifies sha256,
+best-effort installs `yt-dlp`/`ffmpeg`/`aria2`/`adb`), the Homebrew
+tap `labalal/homebrew-bulker` (formula declares the same deps, so
+`brew install bulker` pulls everything), and AUR/Alpine packaging.
+The external engines (yt-dlp, ffmpeg, gamdl, wrapper-v2) stay
+separate tools by design — Bulker routes to them and `doctor`
+verifies each one. For a new release: bump the version in
+`rust/Cargo.toml`, `install.sh`, and the brew formula (url + sha256
+from the new assets, in the tap repo), then push the `v*` tag.
+
+**Security shipped for end users:** the pairing bridge binds
+loopback only *and* rejects requests whose `Host` header isn't
+`127.0.0.1:<port>`/`localhost:<port>` (malicious websites can't POST
+forged cookies/tokens to it while it runs); request bodies are capped
+at 1 MiB; `doctor` warns when `~/.gamdl/config.yml`/`cookies.txt`
+are group/world-readable (fix: `chmod 600`) or when `wrapper_url`
+points off-loopback (the wrapper API has no authentication — keep it
+on 127.0.0.1); URLs starting with `-` are rejected everywhere so a
+pasted "link" can never become an engine flag; `.gitignore` blocks
+`*.apk`/`*.apkm` and wrapper session data from accidental commits.
