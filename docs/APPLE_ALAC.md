@@ -32,6 +32,30 @@ package (upstream does not and cannot ship it), (2) a wrapper-v2 checkout,
 and (3) working Docker access. This is a machine-setup task, not a code
 change — the runbook below is the whole fix.
 
+### Update — phone connected, checked against the pin (2026-12-14, later)
+
+- Phone connected over adb: Samsung **SM-A176B** (`RZCY812PJXK`).
+- Installed Apple Music: **versionName 7.0.3, versionCode 1626** —
+  splits are `base.apk` + `split_config.arm64_v8a.apk` +
+  `split_config.xxhdpi.apk`. This does **not** match the pin.
+- `~/wrapper-v2` now exists (`main` @ `c87379d`, up to date with
+  origin). Its `profiles/` contains **only** `apple-music-1109-arm64-v8a`
+  and `apple-music-1109-x86_64` (`"version": "3.6.0-beta", "build": 1109`,
+  pinned base/split manifest SHA-256s and per-library SHA-256s). There is
+  no 7.0.3 profile — extracting the phone's current build would fail
+  `prepare_rootfs.py` verification, so nothing was pulled.
+- Docker is still permission-denied for this user (not in the `docker`
+  group; no passwordless sudo), independent of the version blocker.
+
+Remaining user-side actions, in order: (1) install the **3.6.0-beta**
+build on the phone (Play Store → Apple Music → join beta track if open
+in your region), or provide an authorized build-1109 package from an
+x86_64 source for the validated path; (2) `sudo usermod -aG docker
+"$USER"` and re-login, verify with `docker ps`. After both, the rest is
+mechanical: pull splits → bundle `.apkm` → `build-docker.sh` →
+`docker compose up -d` → health checks → your login+2FA → ALAC test
+download with `ffprobe` proof.
+
 ## Runbook (upstream-verified, wrapper-v2 1.x + gamdl 4.x)
 
 Upstream sources checked 2026-12-14: `glomatico/wrapper-v2` README
