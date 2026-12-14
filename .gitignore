@@ -47,3 +47,10 @@ queue.db-*
 # local-only tool config / data -- never commit
 opencode.jsonc
 video_ids.txt
+
+# Apple Music package / wrapper session -- never commit (see docs/APPLE_ALAC.md)
+*.apk
+*.apkm
+*.xapk
+wrapper_data/
+.wrapper-device-info

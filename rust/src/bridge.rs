@@ -90,6 +90,22 @@ fn gamdl_config_with_token(config_text: &str, token: &str) -> String {
     format!("auth:\n  media_user_token: {token}\n")
 }
 
+/// DNS-rebinding / drive-by protection: only requests addressed to our own
+/// loopback listener are served. The browser extension always connects to
+/// `127.0.0.1:<port>`; browser JavaScript cannot forge the `Host` header,
+/// so requiring it blocks malicious websites from POSTing forged
+/// cookies/tokens to a bridge the user happens to be running.
+fn host_ok(head: &str, port: u16) -> bool {
+    let h1 = format!("127.0.0.1:{port}");
+    let h2 = format!("localhost:{port}");
+    head.lines().any(|l| {
+        let Some((k, v)) = l.split_once(':') else {
+            return false;
+        };
+        k.trim().eq_ignore_ascii_case("host") && (v.trim() == h1 || v.trim() == h2)
+    })
+}
+
 fn respond(mut stream: std::net::TcpStream, status: u16, json: &str) {
     let body = json.as_bytes();
     let _ = write!(
@@ -251,6 +267,14 @@ pub fn run(args: &[String]) -> i32 {
             continue;
         };
         let head = String::from_utf8_lossy(&buf[..he]).to_string();
+        if !host_ok(&head, port) {
+            respond(
+                stream,
+                403,
+                "{\"ok\":false,\"part\":\"http\",\"error\":\"bad host header\"}",
+            );
+            continue;
+        }
         let mut parts = head.split_whitespace();
         let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let content_len: usize = head
@@ -287,6 +311,18 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn host_header_guard() {
+        let ok = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:37645\r\n\r\n";
+        assert!(host_ok(ok, 37645));
+        assert!(host_ok("Host: localhost:37645\r\n", 37645));
+        assert!(host_ok("host: 127.0.0.1:37645\r\n", 37645)); // case-insensitive name
+        // Forged/foreign host (drive-by site) and missing host are rejected.
+        assert!(!host_ok("Host: evil.example.com\r\n", 37645));
+        assert!(!host_ok("Host: 127.0.0.1:9999\r\n", 37645)); // wrong port
+        assert!(!host_ok("GET /health HTTP/1.1\r\n\r\n", 37645)); // no Host at all
+    }
 
     #[test]
     fn netscape_format_and_domain_guard() {

@@ -128,6 +128,20 @@ fn is_alac(codec: &str) -> bool {
     codec.starts_with("alac")
 }
 
+/// Extra gamdl args for ALAC labels: force wrapper (Temari) auth. Verified
+/// 2026-12-14: with `auth.mode: media-user-token` in gamdl's config an ALAC
+/// attempt dies with `DrmLicenseError: Unable to obtain or process DRM
+/// license` and never contacts the wrapper; `--auth-mode wrapper` is what
+/// makes lossless licences work. AAC labels keep gamdl's configured
+/// default auth (token/cookies), which works without a running wrapper.
+fn gamdl_auth_args(label: &str) -> Vec<String> {
+    if is_alac(label) {
+        vec!["--auth-mode".into(), "wrapper".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// True when any of `keys` appears in gamdl's YAML config with a non-empty,
 /// non-null value. Same keys the shell script grepped for, without a YAML dep.
 fn config_key_nonempty(config_text: &str, keys: &[&str]) -> bool {
@@ -153,6 +167,69 @@ fn token_present(config_text: &str) -> bool {
 /// http://127.0.0.1:8080). With token/Widevine alone Apple refuses lossless.
 fn wrapper_configured(config_text: &str) -> bool {
     config_key_nonempty(config_text, &["wrapper_url", "wrapper-url"])
+}
+
+/// First non-empty YAML value for any of `keys` (value of `key: value`).
+fn config_value(config_text: &str, keys: &[&str]) -> Option<String> {
+    config_text.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        let key = k.trim().trim_matches(['"', '\'']).to_lowercase();
+        let val = v.trim().trim_matches(['"', '\'']);
+        (keys.contains(&key.as_str()) && !val.is_empty() && val != "null")
+            .then(|| val.to_string())
+    })
+}
+
+/// Parse a wrapper URL into (host, port), defaulting the port from the scheme
+/// (https 443, otherwise 80). Returns None when no usable host is present.
+fn parse_wrapper_url(value: &str) -> Option<(String, u16)> {
+    let v = value.trim().trim_matches(['"', '\'']);
+    let (scheme, rest) = match v.split_once("://") {
+        Some((s, r)) => (s.to_lowercase(), r),
+        None => (String::new(), v),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if authority.is_empty() {
+        return None;
+    }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 };
+    // IPv6 literal: [::1] or [::1]:8080
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(default_port);
+        return (!host.is_empty() && port > 0).then(|| (host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, p)) if !host.is_empty() => {
+            let port: u16 = p.parse().ok()?;
+            (port > 0).then(|| (host.to_string(), port))
+        }
+        _ => Some((authority.to_string(), default_port)),
+    }
+}
+
+/// True when the file exists and is not group/world-readable (0600-style).
+/// None when missing or on non-Unix (caller skips the check).
+#[cfg(unix)]
+fn file_is_private(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).ok()?.permissions().mode();
+    Some(mode & 0o077 == 0)
+}
+
+#[cfg(not(unix))]
+fn file_is_private(_path: &Path) -> Option<bool> {
+    None
+}
+
+/// (host, port) of the configured wrapper-v2 endpoint, if parseable.
+fn wrapper_host_port(config_text: &str) -> Option<(String, u16)> {
+    config_value(config_text, &["wrapper_url", "wrapper-url"])
+        .and_then(|v| parse_wrapper_url(&v))
 }
 
 fn gamdl_config() -> String {
@@ -222,6 +299,42 @@ fn choose_apple_codec() -> &'static str {
     }
 }
 
+/// yt-dlp args to route downloads through aria2c (`-x`/`-s` parallel
+/// connections per file, resume on). Empty unless explicitly enabled via
+/// `--aria2c` *and* the binary is on PATH — the caller warns on the
+/// enabled-but-missing case and falls back to yt-dlp's built-in downloader.
+fn aria2c_yt_args(enabled: bool, connections: i64, available: bool) -> Vec<String> {
+    if !enabled || !available {
+        return Vec::new();
+    }
+    let n = connections.clamp(1, 32).to_string();
+    vec![
+        "--external-downloader".into(),
+        "aria2c".into(),
+        "--downloader-args".into(),
+        format!("aria2c:-c -x{n} -s{n} --min-split-size=1M --max-connection-per-server={n}"),
+    ]
+}
+
+/// yt-dlp output template: organize by uploader (artist/channel name on
+/// YouTube Music), mirroring gamdl's Artist/Album folder layout on the
+/// Apple side. Filename keeps `Title [id]`; the snapshot-diff session
+/// accounting works on full paths, so nesting changes nothing there.
+fn ytdlp_output_template(dir: &Path) -> PathBuf {
+    dir.join("%(uploader)s/%(title)s [%(id)s].%(ext)s")
+}
+
+/// `--embed-thumbnail` only where yt-dlp/ffmpeg embed a picture reliably
+/// (mp3/m4a/flac), so music players show cover art. Opus is skipped: no
+/// dependable attached-picture support on the `-x` path, and a failed
+/// embed postprocess would fail otherwise-good downloads.
+fn ytdlp_embed_args(fmt: &str) -> Vec<String> {
+    match fmt {
+        "mp3" | "m4a" | "flac" => vec!["--embed-thumbnail".into()],
+        _ => Vec::new(),
+    }
+}
+
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
@@ -232,6 +345,7 @@ fn download_batch(
     apple_codec: Option<&str>,
     apple_priority: Option<&str>,
     segments: Option<u64>,
+    aria2c: bool,
 ) -> (bool, Vec<PathBuf>) {
     let (bad, good): (Vec<_>, Vec<_>) = urls.iter().partition(|u| !valid_url(u));
     for u in &bad {
@@ -279,13 +393,15 @@ fn download_batch(
                 if let Some(n) = segments {
                     cmd.args(["--segment-concurrency", &n.to_string()]);
                 }
+                cmd.args(gamdl_auth_args(&label));
                 let wants_alac = is_alac(&label);
                 if wants_alac && !wrapper_configured(&gamdl_config()) {
                     eprintln!(
                         "warning: ALAC requested but no wrapper_url in ~/.gamdl/config.yml — \
                          Apple usually refuses lossless licenses without wrapper-v2 \
-                         (Docker + Apple Music 3.6.0-beta build 1109 package). Trying anyway; \
-                         use --apple-priority alac,aac to fall back to AAC per track."
+                         (Docker + Apple Music 3.6.0-beta build 1109 package). Forcing \
+                         --auth-mode wrapper anyway; use --apple-priority alac,aac to \
+                         fall back to AAC per track."
                     );
                 }
                 println!("[Apple Music -> gamdl {label}]");
@@ -312,8 +428,22 @@ fn download_batch(
                     eprintln!("yt-dlp not found");
                     return (false, new_files(&before, dir));
                 }
-                println!("[general URL -> yt-dlp {fmt}]");
-                let tmpl = dir.join("%(title)s [%(id)s].%(ext)s");
+                let use_aria2c = aria2c && which("aria2c");
+                if aria2c && !use_aria2c {
+                    eprintln!(
+                        "warning: --aria2c requested but aria2c not found on PATH; \
+                         falling back to yt-dlp's built-in downloader \
+                         (install it with: sudo pacman -S aria2)"
+                    );
+                }
+                let conns = crate::config::try_config()
+                    .map(|c| c.aria2c_connections)
+                    .unwrap_or(16);
+                println!(
+                    "[general URL -> yt-dlp {fmt}{}]",
+                    if use_aria2c { " + aria2c" } else { "" }
+                );
+                let tmpl = ytdlp_output_template(dir);
                 let st = Command::new("yt-dlp")
                     .args([
                         "-x",
@@ -326,6 +456,8 @@ fn download_batch(
                     ])
                     .arg(&tmpl)
                     .args(crate::ytdlp::auth_args())
+                    .args(aria2c_yt_args(aria2c, conns, use_aria2c))
+                    .args(ytdlp_embed_args(fmt))
                     .arg("--")
                     .args(other.iter().copied())
                     .status();
@@ -588,6 +720,7 @@ struct Opts {
     segments: Option<u64>,
     dest: Option<String>,
     push: Option<bool>, // None = ask at the end
+    aria2c: bool,
     dry_run: bool,
     rest: Vec<String>,
 }
@@ -602,6 +735,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
         segments: None,
         dest: None,
         push: None,
+        aria2c: false,
         dry_run: false,
         rest: Vec::new(),
     };
@@ -661,6 +795,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
             "--dest" => o.dest = Some(take("--dest")?.clone()),
             "--push" => o.push = Some(true),
             "--no-push" => o.push = Some(false),
+            "--aria2c" => o.aria2c = true,
             "--dry-run" => o.dry_run = true,
             "--" => o.rest.extend(it.by_ref().cloned()),
             "-h" | "--help" => return Err(usage.to_string()),
@@ -737,7 +872,7 @@ pub fn run_push(args: &[String]) -> i32 {
 
 pub fn run_music(args: &[String]) -> i32 {
     crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url).";
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -772,6 +907,7 @@ pub fn run_music(args: &[String]) -> i32 {
             o.apple_codec,
             o.apple_priority.as_deref(),
             o.segments,
+            o.aria2c,
         );
         all_ok &= ok;
         for f in files {
@@ -826,6 +962,281 @@ pub fn run_music(args: &[String]) -> i32 {
     }
 }
 
+/// One entry in the persistent (resumable) queue: a URL plus when it was
+/// queued. Serialized as one JSON object per line so the file stays
+/// human-inspectable/editable and appends are trivial.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct QueueEntry {
+    url: String,
+    added_at: String,
+}
+
+/// Queue file location: `$BULKER_QUEUE_FILE`, else `queue.jsonl` next to
+/// the SQLite DB (same directory users already know to keep private).
+fn queue_file_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("BULKER_QUEUE_FILE") {
+        return PathBuf::from(p);
+    }
+    crate::config::try_config()
+        .map(|c| PathBuf::from(&c.queue_db_path).with_extension("jsonl"))
+        .unwrap_or_else(|| PathBuf::from("queue.jsonl"))
+}
+
+fn load_queue(path: &Path) -> Vec<QueueEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            if l.is_empty() {
+                return None;
+            }
+            match serde_json::from_str::<QueueEntry>(l) {
+                Ok(e) => Some(e),
+                Err(_) => {
+                    eprintln!("warning: skipping malformed queue line in {}: {l}", path.display());
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Atomic save (temp file + rename) so a crash mid-write can never leave a
+/// half-written queue behind.
+fn save_queue(path: &Path, entries: &[QueueEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let mut text = String::new();
+    for e in entries {
+        text.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
+        text.push('\n');
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::write(&tmp, &text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+}
+
+/// Queue-file lines: trimmed, blank lines and `#` comments skipped.
+fn parse_queue_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Append new URLs, skipping invalid ones and exact duplicates.
+/// Returns (added, skipped).
+fn queue_add(entries: &mut Vec<QueueEntry>, urls: &[String]) -> (usize, usize) {
+    let (mut added, mut skipped) = (0, 0);
+    for u in urls {
+        let u = u.trim();
+        if u.is_empty()
+            || u.starts_with('#')
+            || !valid_url(u)
+            || entries.iter().any(|e| e.url == u)
+        {
+            skipped += 1;
+            continue;
+        }
+        entries.push(QueueEntry {
+            url: u.to_string(),
+            added_at: crate::iso_now(),
+        });
+        added += 1;
+    }
+    (added, skipped)
+}
+
+/// `bulker-rs queue <add|list|run|remove|clear>`: a persistent, resumable
+/// download queue. Items are removed (and the queue re-saved) immediately
+/// after each successful download, so interrupting a run — Ctrl+C,
+/// crash, closing the terminal — resumes from the next pending item.
+pub fn run_queue(args: &[String]) -> i32 {
+    crate::config::init();
+    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
+    let path = queue_file_path();
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let rest = &args[1..];
+    match sub {
+        "add" => {
+            let mut urls: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--file" {
+                    let Some(f) = rest.get(i + 1) else {
+                        eprintln!("--file needs a path\n{USAGE}");
+                        return 2;
+                    };
+                    match std::fs::read_to_string(f) {
+                        Ok(text) => urls.extend(parse_queue_lines(&text)),
+                        Err(e) => {
+                            eprintln!("cannot read {f}: {e}");
+                            return 1;
+                        }
+                    }
+                    i += 2;
+                } else {
+                    urls.push(rest[i].clone());
+                    i += 1;
+                }
+            }
+            if urls.is_empty() {
+                eprintln!("nothing to add\n{USAGE}");
+                return 2;
+            }
+            let mut entries = load_queue(&path);
+            let (added, skipped) = queue_add(&mut entries, &urls);
+            if let Err(e) = save_queue(&path, &entries) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!(
+                "queued {added} new item(s) ({skipped} skipped: invalid or duplicate) · {} item(s) in {}",
+                entries.len(),
+                path.display()
+            );
+            0
+        }
+        "list" => {
+            let entries = load_queue(&path);
+            if entries.is_empty() {
+                println!("queue is empty ({})", path.display());
+            } else {
+                for (i, e) in entries.iter().enumerate() {
+                    println!("{:>3}. {}  (added {})", i + 1, e.url, e.added_at);
+                }
+                println!("{} item(s) in {}", entries.len(), path.display());
+            }
+            0
+        }
+        "remove" => {
+            let Some(n) = rest.first().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n >= 1)
+            else {
+                eprintln!("`queue remove` needs a 1-based item number\n{USAGE}");
+                return 2;
+            };
+            let mut entries = load_queue(&path);
+            if n > entries.len() {
+                eprintln!("no item #{n} (queue has {} item(s))", entries.len());
+                return 1;
+            }
+            let gone = entries.remove(n - 1);
+            if let Err(e) = save_queue(&path, &entries) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!("removed #{n}: {}", gone.url);
+            0
+        }
+        "clear" => {
+            let n = load_queue(&path).len();
+            if let Err(e) = save_queue(&path, &[]) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!("cleared {n} item(s) from {}", path.display());
+            0
+        }
+        "run" => {
+            let o = match parse(rest, USAGE) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            if let Err(e) = std::fs::create_dir_all(&o.dir) {
+                eprintln!("cannot create {}: {e}", o.dir.display());
+                return 1;
+            }
+            let entries = load_queue(&path);
+            if entries.is_empty() {
+                println!("queue is empty ({}) — add URLs with: bulker-rs queue add <URL...>", path.display());
+                return 0;
+            }
+            println!("running {} queued item(s) from {}", entries.len(), path.display());
+            let total = entries.len();
+            let mut session: Vec<PathBuf> = Vec::new();
+            let mut seen: HashSet<PathBuf> = HashSet::new();
+            let mut remaining: Vec<QueueEntry> = Vec::new();
+            let mut all_ok = true;
+            for (idx, entry) in entries.iter().enumerate() {
+                println!("\n[queue {}/{}] {}", idx + 1, total, entry.url);
+                let (ok, files) = download_batch(
+                    std::slice::from_ref(&entry.url),
+                    &o.dir,
+                    o.format,
+                    o.apple_codec,
+                    o.apple_priority.as_deref(),
+                    o.segments,
+                    o.aria2c,
+                );
+                all_ok &= ok;
+                for f in files {
+                    if seen.insert(f.clone()) {
+                        session.push(f);
+                    }
+                }
+                if !ok {
+                    remaining.push(entry.clone());
+                }
+                // Persist progress now: finished items are gone for good,
+                // failed + not-yet-run items stay queued for the next run.
+                let mut pending = remaining.clone();
+                pending.extend_from_slice(&entries[idx + 1..]);
+                if let Err(e) = save_queue(&path, &pending) {
+                    eprintln!("warning: could not persist queue progress: {e}");
+                }
+                println!("Session files so far: {}", session.len());
+            }
+            if session.is_empty() {
+                println!("Nothing downloaded this run ({} item(s) remain queued).", remaining.len());
+                return if all_ok { 0 } else { 1 };
+            }
+            let do_push = match o.push {
+                Some(p) => p,
+                None => ask_yes(&format!("Push {} new file(s) to the phone?", session.len())),
+            };
+            if !do_push {
+                println!(
+                    "Skipped push. Files are in {} — push anytime with: bulker-rs push {}",
+                    o.dir.display(),
+                    o.dir.display()
+                );
+                return if all_ok { 0 } else { 1 };
+            }
+            match open_device(o.device) {
+                Err(e) => {
+                    eprintln!("{e} — {} file(s) remain in {}", session.len(), o.dir.display());
+                    1
+                }
+                Ok(serial) => {
+                    let dest = choose_dest(&serial, o.dest);
+                    let (pushed, failed) = push_files(&session, &o.dir, &serial, &dest);
+                    println!("Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music.");
+                    if failed > 0 || !all_ok {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            }
+        }
+        _ => {
+            eprintln!("unknown queue command '{sub}'\n{USAGE}");
+            2
+        }
+    }
+}
+
 /// `bulker-rs doctor`: name every part of the stack, whether it is OK, and
 /// exactly how to fix it if not. Exit 1 when a required part is missing.
 pub fn run_doctor() -> i32 {
@@ -854,11 +1265,15 @@ pub fn run_doctor() -> i32 {
         "ffmpeg (tagging/thumbnails)",
         "pacman -S ffmpeg / apt install ffmpeg / brew install ffmpeg",
     );
+    // Optional on purpose: default paths shell out to yt-dlp directly and to
+    // gamdl's native segment streamer. aria2c is only invoked when the user
+    // passes `music --aria2c` (yt-dlp external downloader), so its absence
+    // must never fail doctor — `--aria2c` itself warns and falls back.
     check(
         which("aria2c"),
-        true,
-        "aria2c (download accelerator)",
-        "pacman -S aria2 / apt install aria2 / brew install aria2",
+        false,
+        "aria2c (download accelerator; optional — only with `music --aria2c`)",
+        "pacman -S aria2 / apt install aria2 / brew install aria2 — not required unless you pass --aria2c",
     );
     check(
         which("adb"),
@@ -880,13 +1295,41 @@ pub fn run_doctor() -> i32 {
             println!("  [WARN] gamdl auth — {e}; fix: install gamdl (uv tool install \"gamdl[widevine]\"), then run: gamdl auth");
         }
     }
+    // Secret-file permissions: gamdl config + cookies hold login tokens —
+    // shipped installs must not leave them group/world-readable.
+    let gcfg = home_dir().join(".gamdl/config.yml");
+    if let Some(ok) = file_is_private(&gcfg) {
+        check(ok, false, "gamdl config permissions (0600)", &format!("chmod 600 {} — it contains your Apple login token", gcfg.display()));
+    }
+    if let Some(cfg) = crate::config::try_config() {
+        let cookies = PathBuf::from(&cfg.cookies_file);
+        if let Some(ok) = file_is_private(&cookies) {
+            check(ok, false, "cookies.txt permissions (0600)", &format!("chmod 600 {} — it contains your YouTube session cookies", cookies.display()));
+        }
+    }
+
     if wrapper_configured(&gtext) {
-        let up = std::net::TcpStream::connect_timeout(
-            &"127.0.0.1:8080".parse().unwrap(),
-            std::time::Duration::from_millis(800),
-        )
-        .is_ok();
-        check(up, false, "wrapper-v2 on 127.0.0.1:8080 (needed for ALAC lossless)", "start your wrapper-v2 container (docker compose up -d in wrapper-v2) — AAC works without it");
+        use std::net::ToSocketAddrs;
+        match wrapper_host_port(&gtext) {
+            Some((host, port)) => {
+                if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+                    println!("  [WARN] wrapper_url host {host} is not loopback — the wrapper API has NO authentication; anyone who can reach it can use your Apple session. Keep wrapper_url on 127.0.0.1.");
+                }
+                let up = format!("{host}:{port}").to_socket_addrs().is_ok_and(|addrs| {
+                    addrs.into_iter().any(|a| {
+                        std::net::TcpStream::connect_timeout(
+                            &a,
+                            std::time::Duration::from_millis(800),
+                        )
+                        .is_ok()
+                    })
+                });
+                check(up, false, &format!("wrapper-v2 at {host}:{port} (needed for ALAC lossless)"), &format!("start your wrapper-v2 container (docker compose up -d in wrapper-v2; expected on {host}:{port}) — AAC works without it"));
+            }
+            None => {
+                println!("  [WARN] wrapper-v2 — wrapper_url is set in ~/.gamdl/config.yml but could not be parsed as a URL; ALAC lossless will fail");
+            }
+        }
     } else {
         println!("  [WARN] wrapper-v2 — not configured in ~/.gamdl/config.yml; ALAC lossless will be refused by Apple (AAC still works)");
     }
@@ -948,6 +1391,125 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn queue_lines_dedupe_and_validation() {
+        // File parsing: blank lines and comments skipped, order preserved.
+        let text = "\n# my list\nhttps://youtu.be/a\n  https://music.apple.com/song/x  \n\n";
+        assert_eq!(
+            parse_queue_lines(text),
+            ["https://youtu.be/a", "https://music.apple.com/song/x"]
+        );
+        // Add: invalid (flag-like / non-URL) and duplicates skipped.
+        let mut entries: Vec<QueueEntry> = Vec::new();
+        let urls = vec![
+            "https://youtu.be/a".to_string(),
+            "https://youtu.be/a".to_string(), // duplicate within batch
+            "--exec=whoami".to_string(),      // flag injection attempt
+            "not a url".to_string(),
+            "https://music.apple.com/song/x".to_string(),
+        ];
+        let (added, skipped) = queue_add(&mut entries, &urls);
+        assert_eq!((added, skipped), (2, 3));
+        assert_eq!(entries.len(), 2);
+        // Re-adding an existing URL is a no-op (idempotent resume-friendly).
+        let (added, skipped) = queue_add(&mut entries, &["https://youtu.be/a".to_string()]);
+        assert_eq!((added, skipped), (0, 1));
+    }
+
+    #[test]
+    fn queue_file_roundtrip_and_remove() {
+        let dir = std::env::temp_dir().join(format!("bulker-queue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested/queue.jsonl"); // parent does not exist yet
+        let mut entries = Vec::new();
+        queue_add(
+            &mut entries,
+            &[
+                "https://youtu.be/a".to_string(),
+                "https://youtu.be/b".to_string(),
+            ],
+        );
+        save_queue(&path, &entries).unwrap(); // creates parent dirs, atomic rename
+        assert_eq!(load_queue(&path), entries);
+        // Simulate resumable progress: drop the finished first item, re-save.
+        entries.remove(0);
+        save_queue(&path, &entries).unwrap();
+        let left = load_queue(&path);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].url, "https://youtu.be/b");
+        // Malformed lines are skipped, valid neighbors survive.
+        std::fs::write(&path, format!("{{\"url\":\"https://youtu.be/c\",\"added_at\":\"t\"}}\nGARBAGE\n")).unwrap();
+        let got = load_queue(&path);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].url, "https://youtu.be/c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ytdlp_org_and_thumbnail_gating() {
+        // Organized layout: <dir>/<uploader>/<title> [<id>].<ext>
+        let t = ytdlp_output_template(Path::new("/music"));
+        assert_eq!(
+            t,
+            Path::new("/music/%(uploader)s/%(title)s [%(id)s].%(ext)s")
+        );
+        // Cover-art embedding only where it is reliable.
+        for f in ["mp3", "m4a", "flac"] {
+            assert_eq!(ytdlp_embed_args(f), ["--embed-thumbnail"], "{f}");
+        }
+        assert!(ytdlp_embed_args("opus").is_empty());
+    }
+
+    #[test]
+    fn gamdl_wrapper_auth_gating() {
+        // ALAC labels (incl. priority lists starting with alac) must force
+        // wrapper auth; AAC labels keep gamdl's configured default mode.
+        assert_eq!(gamdl_auth_args("alac"), ["--auth-mode", "wrapper"]);
+        assert_eq!(gamdl_auth_args("alac-hires"), ["--auth-mode", "wrapper"]);
+        assert_eq!(gamdl_auth_args("alac,aac"), ["--auth-mode", "wrapper"]);
+        assert!(gamdl_auth_args("aac").is_empty());
+        assert!(gamdl_auth_args("aac,alac").is_empty());
+        assert!(gamdl_auth_args("atmos").is_empty());
+    }
+
+    #[test]
+    fn aria2c_args_gating() {
+        // Off by default, and never emitted when the binary is unavailable
+        // (the caller warns + falls back in that case).
+        assert!(aria2c_yt_args(false, 16, true).is_empty());
+        assert!(aria2c_yt_args(true, 16, false).is_empty());
+        let got = aria2c_yt_args(true, 16, true);
+        assert_eq!(got[0], "--external-downloader");
+        assert_eq!(got[1], "aria2c");
+        assert_eq!(got[2], "--downloader-args");
+        assert!(got[3].starts_with("aria2c:") && got[3].contains("-x16") && got[3].contains("-s16"));
+        // Connections are clamped to a sane range.
+        assert!(aria2c_yt_args(true, 999, true)[3].contains("-x32"));
+        assert!(aria2c_yt_args(true, 0, true)[3].contains("-x1 "));
+        // The CLI flag parses (and defaults off).
+        assert!(parse(&["--aria2c".into()], "u").unwrap().aria2c);
+        assert!(!parse(&[], "u").unwrap().aria2c);
+    }
+
+    #[test]
+    fn wrapper_url_parsing() {
+        // Doctor must probe the endpoint the user actually configured, not a
+        // hardcoded 127.0.0.1:8080.
+        let hp = |v: &str| parse_wrapper_url(v).unwrap();
+        assert_eq!(hp("http://127.0.0.1:8080"), ("127.0.0.1".into(), 8080));
+        assert_eq!(hp("http://127.0.0.1:8080/"), ("127.0.0.1".into(), 8080));
+        assert_eq!(hp("http://localhost"), ("localhost".into(), 80));
+        assert_eq!(hp("https://wrapper.lan"), ("wrapper.lan".into(), 443));
+        assert_eq!(hp("127.0.0.1:9000"), ("127.0.0.1".into(), 9000));
+        assert_eq!(
+            wrapper_host_port("auth:\n  wrapper_url: http://127.0.0.1:8080\n"),
+            Some(("127.0.0.1".into(), 8080))
+        );
+        assert_eq!(wrapper_host_port("wrapper_url: null\n"), None);
+        assert_eq!(parse_wrapper_url(""), None);
+        assert_eq!(parse_wrapper_url("http://"), None);
     }
 
     #[test]
