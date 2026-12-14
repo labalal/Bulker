@@ -1,0 +1,106 @@
+# Apple Music ALAC via gamdl + wrapper-v2 — diagnosis and runbook
+
+Bulker does **not** decrypt Apple DRM and must never try to. The split is:
+
+- **gamdl** (your machine, already installed) — authenticates, selects the
+  song stream (AAC / ALAC tier), downloads segments in parallel, and
+  decrypts media locally.
+- **wrapper-v2** (local Docker service) — supplies the authenticated
+  Apple session plus FairPlay/**Temari decryption contexts** (`/context`,
+  `/key`) that a plain token/Widevine login cannot provide. Apple refuses
+  lossless licences without it; AAC works with cookies/token alone.
+- **Bulker** — routes Apple URLs to gamdl with `--song-codec` /
+  `--song-codec-priority`, warns when ALAC is requested without a
+  configured wrapper, and probes the wrapper endpoint in `doctor`.
+
+## Diagnosis on the audit machine (2026-12-14)
+
+| Check | Result |
+|-------|--------|
+| `gamdl --version` | 4.1.3 ✅ (`rip --help` lists `alac`, `alac-lossless`, `alac-hires`, `--song-codec-priority`, `--segment-concurrency`, `--auth-mode wrapper\|cookies\|media-user-token`) |
+| `~/.gamdl/config.yml` | `media_user_token`, cookies path, **and** `wrapper_url: http://127.0.0.1:8080` are set ✅ (values are secrets — 0600 file, never commit/print) |
+| Wrapper listener | ❌ nothing on `127.0.0.1:8080` (`curl` → connection refused; `ss -tlnp` shows no :8080) |
+| wrapper-v2 checkout | ❌ none found under `$HOME` (maxdepth 3) |
+| Apple Music build-1109 package | ❌ no `.apk`/`.apkm` found under `$HOME` (maxdepth 4) |
+| Docker access | ❌ `docker ps` → permission denied on `/var/run/docker.sock`; user is not in the `docker` group, and there is no passwordless sudo in this session |
+| `bulker-rs doctor` | gamdl auth PASS; wrapper WARN *"not reachable"* — matches the table above |
+
+**Conclusion:** the Bulker/gamdl side is correctly wired. ALAC cannot work
+until a wrapper-v2 service is actually running at the configured URL,
+which needs (1) your locally-held Apple Music **3.6.0-beta build 1109**
+package (upstream does not and cannot ship it), (2) a wrapper-v2 checkout,
+and (3) working Docker access. This is a machine-setup task, not a code
+change — the runbook below is the whole fix.
+
+## Runbook (upstream-verified, wrapper-v2 1.x + gamdl 4.x)
+
+Upstream sources checked 2026-12-14: `glomatico/wrapper-v2` README
+("Use Wrapper v2 1.0.1 or later", clean-install runbook) and
+`glomatico/gamdl` README (wrapper recommended for `alac`; gamdl requires
+wrapper **1.x** `>=1.0.0,<2.0.0` and checks its version). The compose
+service binds loopback `127.0.0.1:8080` by default.
+
+```bash
+# 0. One-time: Docker access + tools (needs your sudo password interactively)
+sudo usermod -aG docker "$USER"      # then log out/in, verify: docker ps
+sudo pacman -S docker docker-compose # or your distro's equivalents
+
+# 1. Get wrapper-v2 and build the private image WITH YOUR package.
+#    The build helper accepts a standalone .apk or a split .apkm,
+#    x86_64 is the validated path (ARM64 profile exists, live-unverified).
+git clone https://github.com/glomatico/wrapper-v2.git ~/wrapper-v2
+cd ~/wrapper-v2
+./tools/build-docker.sh "/absolute/path/to/your/AppleMusic-3.6.0-beta-build1109.apk" --arch x86_64
+
+# 2. Start it and prove the API is alive (all three must answer JSON)
+docker compose up -d
+docker compose ps
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/info     # version must be 1.x
+curl -fsS http://127.0.0.1:8080/session  # login state; first run walks you through Apple login + 2FA
+
+# 3. Point gamdl at it (already done on the audit machine — verify, don't overwrite blindly)
+#    ~/.gamdl/config.yml → auth.wrapper_url: http://127.0.0.1:8080
+#    gamdl also accepts --auth-mode wrapper / --wrapper-url flags.
+
+# 4. Bulker-side proof
+bulker-rs doctor                          # wrapper line must flip to [PASS] at the configured host:port
+bulker-rs music "https://music.apple.com/us/album/…" --apple-codec alac --no-push
+
+# 5. Verify you actually got lossless (exit-code success is NOT proof)
+ffprobe -hide_banner ~/MusicDownloads/apple/<track>.m4a
+#    ALAC stream: look for alac codec, 44.1/48/96/192 kHz, 16/24-bit as requested.
+#    alac-hires should exceed 48 kHz / 16-bit on hi-res titles; alac-lossless caps at ≤48 kHz.
+```
+
+Safe download forms once the wrapper is up:
+
+```bash
+bulker-rs music "<apple-url>" --apple-codec alac-hires --no-push        # best tier available
+bulker-rs music "<apple-url>" --apple-priority alac,aac --no-push       # lossless when licensed, AAC per-track fallback
+bulker-rs music "<apple-url>" --apple-codec aac --no-push               # no wrapper needed at all
+```
+
+## Troubleshooting
+
+| Symptom | Likely cause → fix |
+|---------|-------------------|
+| `doctor` wrapper WARN, curl refused | Wrapper not running → step 2; check `docker compose ps`, `docker compose logs` |
+| Wrapper up, `bulker-rs doctor` still WARN | `wrapper_url` host/port ≠ where wrapper listens → doctor now probes the **configured** URL; align config and compose binding (keep it loopback) |
+| gamdl: licence/stream errors on ALAC, AAC works | Session not logged in / expired in wrapper → `curl /session`, redo login+2FA; do **not** `docker compose down -v` (destroys device identity + cached session) |
+| gamdl: version complaint | wrapper must be 1.x (`>=1.0.0,<2.0.0`) → rebuild from a 1.0.1+ checkout |
+| `docker: permission denied` | User not in `docker` group → step 0 + re-login |
+| Build rejects the package | Must be Apple Music **3.6.0-beta, build 1109**, ABI matching `--arch`; the helper verifies manifests + native-library hashes, it does not download Apple packages for you |
+| ALAC file arrives but ffprobe shows AAC | You hit the token-only path or priority fell back → confirm wrapper session, use explicit `--apple-codec alac`, check gamdl output for the selected stream |
+
+## Security rules (non-negotiable)
+
+- Keep wrapper bound to `127.0.0.1:8080`. Its API has no authentication
+  and `GET /session/credentials` exports sensitive session material.
+- Never commit: the Apple package, the built Docker image, `.env`,
+  `~/.gamdl/config.yml`, cookies, tokens, wrapper session volume, or logs
+  containing session data. The image embeds proprietary Apple libraries —
+  keep it private, do not redistribute.
+- Rotate `media_user_token`/cookies if they were ever pasted into chat,
+  issues, or logs. (Bulker's doctor/bridge code never prints them; keep
+  it that way.)

@@ -155,6 +155,55 @@ fn wrapper_configured(config_text: &str) -> bool {
     config_key_nonempty(config_text, &["wrapper_url", "wrapper-url"])
 }
 
+/// First non-empty YAML value for any of `keys` (value of `key: value`).
+fn config_value(config_text: &str, keys: &[&str]) -> Option<String> {
+    config_text.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        let key = k.trim().trim_matches(['"', '\'']).to_lowercase();
+        let val = v.trim().trim_matches(['"', '\'']);
+        (keys.contains(&key.as_str()) && !val.is_empty() && val != "null")
+            .then(|| val.to_string())
+    })
+}
+
+/// Parse a wrapper URL into (host, port), defaulting the port from the scheme
+/// (https 443, otherwise 80). Returns None when no usable host is present.
+fn parse_wrapper_url(value: &str) -> Option<(String, u16)> {
+    let v = value.trim().trim_matches(['"', '\'']);
+    let (scheme, rest) = match v.split_once("://") {
+        Some((s, r)) => (s.to_lowercase(), r),
+        None => (String::new(), v),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if authority.is_empty() {
+        return None;
+    }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 };
+    // IPv6 literal: [::1] or [::1]:8080
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(default_port);
+        return (!host.is_empty() && port > 0).then(|| (host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, p)) if !host.is_empty() => {
+            let port: u16 = p.parse().ok()?;
+            (port > 0).then(|| (host.to_string(), port))
+        }
+        _ => Some((authority.to_string(), default_port)),
+    }
+}
+
+/// (host, port) of the configured wrapper-v2 endpoint, if parseable.
+fn wrapper_host_port(config_text: &str) -> Option<(String, u16)> {
+    config_value(config_text, &["wrapper_url", "wrapper-url"])
+        .and_then(|v| parse_wrapper_url(&v))
+}
+
 fn gamdl_config() -> String {
     std::fs::read_to_string(home_dir().join(".gamdl/config.yml")).unwrap_or_default()
 }
@@ -854,11 +903,14 @@ pub fn run_doctor() -> i32 {
         "ffmpeg (tagging/thumbnails)",
         "pacman -S ffmpeg / apt install ffmpeg / brew install ffmpeg",
     );
+    // Optional on purpose: the live paths shell out to yt-dlp directly and to
+    // gamdl's native segment streamer — nothing reachable invokes aria2c
+    // anymore (only the dead ytdlp::download_once pipeline referenced it).
     check(
         which("aria2c"),
-        true,
-        "aria2c (download accelerator)",
-        "pacman -S aria2 / apt install aria2 / brew install aria2",
+        false,
+        "aria2c (download accelerator; optional, unused by live paths)",
+        "pacman -S aria2 / apt install aria2 / brew install aria2 — not required by `music`/`push`",
     );
     check(
         which("adb"),
@@ -881,12 +933,24 @@ pub fn run_doctor() -> i32 {
         }
     }
     if wrapper_configured(&gtext) {
-        let up = std::net::TcpStream::connect_timeout(
-            &"127.0.0.1:8080".parse().unwrap(),
-            std::time::Duration::from_millis(800),
-        )
-        .is_ok();
-        check(up, false, "wrapper-v2 on 127.0.0.1:8080 (needed for ALAC lossless)", "start your wrapper-v2 container (docker compose up -d in wrapper-v2) — AAC works without it");
+        use std::net::ToSocketAddrs;
+        match wrapper_host_port(&gtext) {
+            Some((host, port)) => {
+                let up = format!("{host}:{port}").to_socket_addrs().is_ok_and(|addrs| {
+                    addrs.into_iter().any(|a| {
+                        std::net::TcpStream::connect_timeout(
+                            &a,
+                            std::time::Duration::from_millis(800),
+                        )
+                        .is_ok()
+                    })
+                });
+                check(up, false, &format!("wrapper-v2 at {host}:{port} (needed for ALAC lossless)"), &format!("start your wrapper-v2 container (docker compose up -d in wrapper-v2; expected on {host}:{port}) — AAC works without it"));
+            }
+            None => {
+                println!("  [WARN] wrapper-v2 — wrapper_url is set in ~/.gamdl/config.yml but could not be parsed as a URL; ALAC lossless will fail");
+            }
+        }
     } else {
         println!("  [WARN] wrapper-v2 — not configured in ~/.gamdl/config.yml; ALAC lossless will be refused by Apple (AAC still works)");
     }
@@ -948,6 +1012,25 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn wrapper_url_parsing() {
+        // Doctor must probe the endpoint the user actually configured, not a
+        // hardcoded 127.0.0.1:8080.
+        let hp = |v: &str| parse_wrapper_url(v).unwrap();
+        assert_eq!(hp("http://127.0.0.1:8080"), ("127.0.0.1".into(), 8080));
+        assert_eq!(hp("http://127.0.0.1:8080/"), ("127.0.0.1".into(), 8080));
+        assert_eq!(hp("http://localhost"), ("localhost".into(), 80));
+        assert_eq!(hp("https://wrapper.lan"), ("wrapper.lan".into(), 443));
+        assert_eq!(hp("127.0.0.1:9000"), ("127.0.0.1".into(), 9000));
+        assert_eq!(
+            wrapper_host_port("auth:\n  wrapper_url: http://127.0.0.1:8080\n"),
+            Some(("127.0.0.1".into(), 8080))
+        );
+        assert_eq!(wrapper_host_port("wrapper_url: null\n"), None);
+        assert_eq!(parse_wrapper_url(""), None);
+        assert_eq!(parse_wrapper_url("http://"), None);
     }
 
     #[test]
