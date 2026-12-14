@@ -114,6 +114,13 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
 5. Other batch → format from `--format flac|opus|mp3|m4a` or interactive
    chooser → `yt-dlp -x --audio-format <fmt> --audio-quality 0
    --restrict-filenames -o <dir>/%(title)s [%(id)s].%(ext)s <auth_args> -- <urls…>`.
+   With `--aria2c`, yt-dlp additionally gets
+   `--external-downloader aria2c --downloader-args "aria2c:-c -xN -sN …"`
+   (N = `ARIA2C_CONNECTIONS`, default 16, clamped 1–32) so each file
+   downloads over N parallel connections with resume; if `aria2c` is not
+   on PATH it warns once per batch and falls back to the built-in
+   downloader. The Apple/gamdl path is unaffected (gamdl has its own
+   `--segments` concurrency).
 6. `new_files(before, dir)` = after-snapshot minus before-snapshot.
    Session files are de-duplicated by path across batches — this replaces
    the shell scripts' marker-file/`find -newer` trick that double-counted.

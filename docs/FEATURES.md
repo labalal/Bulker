@@ -14,7 +14,7 @@ removed in `929282b`). Legend: ✅ live · ⚠️ exists but unreachable/partial
 | Interactive download loop (paste URLs → download → one push prompt) | `bulker-rs music` | Shell-script-faithful; EOF-safe for pipes |
 | Batch download from argv | `bulker-rs music <URL…>` | `--format`, `--apple-codec`, `--apple-priority`, `--segments`, `--dir`, `--push/--no-push` |
 | Apple Music via gamdl | Apple URLs in `music` | 13 codecs validated (`aac`…`alac-hires`), priority fallback forwarded to gamdl, `--segment-concurrency` mapping. ALAC *routing* exists; ALAC *delivery* needs wrapper-v2 running (APPLE_ALAC.md) |
-| General/YouTube download via yt-dlp | other URLs in `music` | `flac|opus|mp3|m4a`, `--audio-quality 0`, auth via browser cookies → cookies.txt, plus PO-token plugin dir |
+| General/YouTube download via yt-dlp | other URLs in `music` | `flac|opus|mp3|m4a`, `--audio-quality 0`, auth via browser cookies → cookies.txt, plus PO-token plugin dir. Optional `--aria2c`: route through aria2c at N parallel connections/file (`ARIA2C_CONNECTIONS`, default 16) with resume; warns + falls back if aria2c is missing |
 | Mixed batches | `music` partition step | Apple and non-Apple URLs in one invocation each go to the right engine |
 | Session file accounting | snapshot diff in `music.rs` | No marker files, no double counting |
 | Push to phone over adb | `bulker-rs push [DIR]` | Folder picker, device picker, internal/SD/custom dest picker, `--sync`, single-batch `mkdir`, `--dry-run` |
@@ -136,3 +136,11 @@ ADR-1 (server removal without engine cleanup):
 - ALAC live test — **not run**: no wrapper listener, no wrapper-v2
   checkout, no build-1109 APK found on the machine, and the user is not
   in the `docker` group. See APPLE_ALAC.md for the exact unblock steps.
+- aria2c (`music --aria2c`) — **verified end-to-end 2026-12-14**:
+  mise cannot provide aria2c (not in its registry; upstream ships no
+  prebuilt Linux binary), so 1.37.0 was built from source into
+  `~/.local/bin` (one-line nettle ≥3.10 `digest()` patch). Smoke test:
+  Big Buck Bunny via `bulker-rs music --aria2c` downloaded 29 MiB at
+  CN:16 and extracted to `.opus`; `doctor` reports aria2c `[PASS]`.
+  System alternative: `sudo pacman -S aria2`. The binary itself is
+  deliberately not vendored into this repo.

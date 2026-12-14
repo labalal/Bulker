@@ -271,6 +271,23 @@ fn choose_apple_codec() -> &'static str {
     }
 }
 
+/// yt-dlp args to route downloads through aria2c (`-x`/`-s` parallel
+/// connections per file, resume on). Empty unless explicitly enabled via
+/// `--aria2c` *and* the binary is on PATH — the caller warns on the
+/// enabled-but-missing case and falls back to yt-dlp's built-in downloader.
+fn aria2c_yt_args(enabled: bool, connections: i64, available: bool) -> Vec<String> {
+    if !enabled || !available {
+        return Vec::new();
+    }
+    let n = connections.clamp(1, 32).to_string();
+    vec![
+        "--external-downloader".into(),
+        "aria2c".into(),
+        "--downloader-args".into(),
+        format!("aria2c:-c -x{n} -s{n} --min-split-size=1M --max-connection-per-server={n}"),
+    ]
+}
+
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
@@ -281,6 +298,7 @@ fn download_batch(
     apple_codec: Option<&str>,
     apple_priority: Option<&str>,
     segments: Option<u64>,
+    aria2c: bool,
 ) -> (bool, Vec<PathBuf>) {
     let (bad, good): (Vec<_>, Vec<_>) = urls.iter().partition(|u| !valid_url(u));
     for u in &bad {
@@ -361,7 +379,21 @@ fn download_batch(
                     eprintln!("yt-dlp not found");
                     return (false, new_files(&before, dir));
                 }
-                println!("[general URL -> yt-dlp {fmt}]");
+                let use_aria2c = aria2c && which("aria2c");
+                if aria2c && !use_aria2c {
+                    eprintln!(
+                        "warning: --aria2c requested but aria2c not found on PATH; \
+                         falling back to yt-dlp's built-in downloader \
+                         (install it with: sudo pacman -S aria2)"
+                    );
+                }
+                let conns = crate::config::try_config()
+                    .map(|c| c.aria2c_connections)
+                    .unwrap_or(16);
+                println!(
+                    "[general URL -> yt-dlp {fmt}{}]",
+                    if use_aria2c { " + aria2c" } else { "" }
+                );
                 let tmpl = dir.join("%(title)s [%(id)s].%(ext)s");
                 let st = Command::new("yt-dlp")
                     .args([
@@ -375,6 +407,7 @@ fn download_batch(
                     ])
                     .arg(&tmpl)
                     .args(crate::ytdlp::auth_args())
+                    .args(aria2c_yt_args(aria2c, conns, use_aria2c))
                     .arg("--")
                     .args(other.iter().copied())
                     .status();
@@ -637,6 +670,7 @@ struct Opts {
     segments: Option<u64>,
     dest: Option<String>,
     push: Option<bool>, // None = ask at the end
+    aria2c: bool,
     dry_run: bool,
     rest: Vec<String>,
 }
@@ -651,6 +685,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
         segments: None,
         dest: None,
         push: None,
+        aria2c: false,
         dry_run: false,
         rest: Vec::new(),
     };
@@ -710,6 +745,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
             "--dest" => o.dest = Some(take("--dest")?.clone()),
             "--push" => o.push = Some(true),
             "--no-push" => o.push = Some(false),
+            "--aria2c" => o.aria2c = true,
             "--dry-run" => o.dry_run = true,
             "--" => o.rest.extend(it.by_ref().cloned()),
             "-h" | "--help" => return Err(usage.to_string()),
@@ -786,7 +822,7 @@ pub fn run_push(args: &[String]) -> i32 {
 
 pub fn run_music(args: &[String]) -> i32 {
     crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url).";
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -821,6 +857,7 @@ pub fn run_music(args: &[String]) -> i32 {
             o.apple_codec,
             o.apple_priority.as_deref(),
             o.segments,
+            o.aria2c,
         );
         all_ok &= ok;
         for f in files {
@@ -903,14 +940,15 @@ pub fn run_doctor() -> i32 {
         "ffmpeg (tagging/thumbnails)",
         "pacman -S ffmpeg / apt install ffmpeg / brew install ffmpeg",
     );
-    // Optional on purpose: the live paths shell out to yt-dlp directly and to
-    // gamdl's native segment streamer — nothing reachable invokes aria2c
-    // anymore (only the dead ytdlp::download_once pipeline referenced it).
+    // Optional on purpose: default paths shell out to yt-dlp directly and to
+    // gamdl's native segment streamer. aria2c is only invoked when the user
+    // passes `music --aria2c` (yt-dlp external downloader), so its absence
+    // must never fail doctor — `--aria2c` itself warns and falls back.
     check(
         which("aria2c"),
         false,
-        "aria2c (download accelerator; optional, unused by live paths)",
-        "pacman -S aria2 / apt install aria2 / brew install aria2 — not required by `music`/`push`",
+        "aria2c (download accelerator; optional — only with `music --aria2c`)",
+        "pacman -S aria2 / apt install aria2 / brew install aria2 — not required unless you pass --aria2c",
     );
     check(
         which("adb"),
@@ -1012,6 +1050,25 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn aria2c_args_gating() {
+        // Off by default, and never emitted when the binary is unavailable
+        // (the caller warns + falls back in that case).
+        assert!(aria2c_yt_args(false, 16, true).is_empty());
+        assert!(aria2c_yt_args(true, 16, false).is_empty());
+        let got = aria2c_yt_args(true, 16, true);
+        assert_eq!(got[0], "--external-downloader");
+        assert_eq!(got[1], "aria2c");
+        assert_eq!(got[2], "--downloader-args");
+        assert!(got[3].starts_with("aria2c:") && got[3].contains("-x16") && got[3].contains("-s16"));
+        // Connections are clamped to a sane range.
+        assert!(aria2c_yt_args(true, 999, true)[3].contains("-x32"));
+        assert!(aria2c_yt_args(true, 0, true)[3].contains("-x1 "));
+        // The CLI flag parses (and defaults off).
+        assert!(parse(&["--aria2c".into()], "u").unwrap().aria2c);
+        assert!(!parse(&[], "u").unwrap().aria2c);
     }
 
     #[test]
