@@ -117,7 +117,11 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
    wrapper auth succeeds. AAC labels keep gamdl's configured auth.
 5. Other batch → format from `--format flac|opus|mp3|m4a` or interactive
    chooser → `yt-dlp -x --audio-format <fmt> --audio-quality 0
-   --restrict-filenames -o <dir>/%(title)s [%(id)s].%(ext)s <auth_args> -- <urls…>`.
+   --restrict-filenames -o <dir>/%(uploader)s/%(title)s [%(id)s].%(ext)s
+   <auth_args> [--embed-thumbnail for mp3/m4a/flac] -- <urls…>`.
+   Files organize under the uploader (artist/channel) folder, mirroring
+   gamdl's layout; cover art embeds for mp3/m4a/flac (opus skipped — no
+   reliable attached-picture path on `-x`).
    With `--aria2c`, yt-dlp additionally gets
    `--external-downloader aria2c --downloader-args "aria2c:-c -xN -sN …"`
    (N = `ARIA2C_CONNECTIONS`, default 16, clamped 1–32) so each file

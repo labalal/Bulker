@@ -302,6 +302,25 @@ fn aria2c_yt_args(enabled: bool, connections: i64, available: bool) -> Vec<Strin
     ]
 }
 
+/// yt-dlp output template: organize by uploader (artist/channel name on
+/// YouTube Music), mirroring gamdl's Artist/Album folder layout on the
+/// Apple side. Filename keeps `Title [id]`; the snapshot-diff session
+/// accounting works on full paths, so nesting changes nothing there.
+fn ytdlp_output_template(dir: &Path) -> PathBuf {
+    dir.join("%(uploader)s/%(title)s [%(id)s].%(ext)s")
+}
+
+/// `--embed-thumbnail` only where yt-dlp/ffmpeg embed a picture reliably
+/// (mp3/m4a/flac), so music players show cover art. Opus is skipped: no
+/// dependable attached-picture support on the `-x` path, and a failed
+/// embed postprocess would fail otherwise-good downloads.
+fn ytdlp_embed_args(fmt: &str) -> Vec<String> {
+    match fmt {
+        "mp3" | "m4a" | "flac" => vec!["--embed-thumbnail".into()],
+        _ => Vec::new(),
+    }
+}
+
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
@@ -410,7 +429,7 @@ fn download_batch(
                     "[general URL -> yt-dlp {fmt}{}]",
                     if use_aria2c { " + aria2c" } else { "" }
                 );
-                let tmpl = dir.join("%(title)s [%(id)s].%(ext)s");
+                let tmpl = ytdlp_output_template(dir);
                 let st = Command::new("yt-dlp")
                     .args([
                         "-x",
@@ -424,6 +443,7 @@ fn download_batch(
                     .arg(&tmpl)
                     .args(crate::ytdlp::auth_args())
                     .args(aria2c_yt_args(aria2c, conns, use_aria2c))
+                    .args(ytdlp_embed_args(fmt))
                     .arg("--")
                     .args(other.iter().copied())
                     .status();
@@ -1066,6 +1086,21 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn ytdlp_org_and_thumbnail_gating() {
+        // Organized layout: <dir>/<uploader>/<title> [<id>].<ext>
+        let t = ytdlp_output_template(Path::new("/music"));
+        assert_eq!(
+            t,
+            Path::new("/music/%(uploader)s/%(title)s [%(id)s].%(ext)s")
+        );
+        // Cover-art embedding only where it is reliable.
+        for f in ["mp3", "m4a", "flac"] {
+            assert_eq!(ytdlp_embed_args(f), ["--embed-thumbnail"], "{f}");
+        }
+        assert!(ytdlp_embed_args("opus").is_empty());
     }
 
     #[test]
