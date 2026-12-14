@@ -430,6 +430,9 @@ async fn main() {
         config::init();
         cli_plugin_tui().await;
         return;
+    } else if args.len() >= 2 && args[1] == "queue" {
+        // Persistent resumable queue: add/list/run/remove/clear (see music::run_queue).
+        std::process::exit(music::run_queue(&args[2..]));
     } else if args.len() >= 2 && args[1] == "music" {
         // music-tui.sh port: paste URLs -> download (gamdl/yt-dlp) -> one push prompt.
         std::process::exit(music::run_music(&args[2..]));
@@ -442,7 +445,7 @@ async fn main() {
         // push-music.sh port: copy a folder of audio to the phone over adb.
         std::process::exit(music::run_push(&args[2..]));
     } else if args.len() > 1 {
-        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | push [DIR] | bridge [--port N] | doctor | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
+        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | queue <add|list|run|remove|clear> | push [DIR] | bridge [--port N] | doctor | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
         std::process::exit(2);
     }
 

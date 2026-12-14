@@ -212,6 +212,20 @@ fn parse_wrapper_url(value: &str) -> Option<(String, u16)> {
     }
 }
 
+/// True when the file exists and is not group/world-readable (0600-style).
+/// None when missing or on non-Unix (caller skips the check).
+#[cfg(unix)]
+fn file_is_private(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).ok()?.permissions().mode();
+    Some(mode & 0o077 == 0)
+}
+
+#[cfg(not(unix))]
+fn file_is_private(_path: &Path) -> Option<bool> {
+    None
+}
+
 /// (host, port) of the configured wrapper-v2 endpoint, if parseable.
 fn wrapper_host_port(config_text: &str) -> Option<(String, u16)> {
     config_value(config_text, &["wrapper_url", "wrapper-url"])
@@ -948,6 +962,281 @@ pub fn run_music(args: &[String]) -> i32 {
     }
 }
 
+/// One entry in the persistent (resumable) queue: a URL plus when it was
+/// queued. Serialized as one JSON object per line so the file stays
+/// human-inspectable/editable and appends are trivial.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct QueueEntry {
+    url: String,
+    added_at: String,
+}
+
+/// Queue file location: `$BULKER_QUEUE_FILE`, else `queue.jsonl` next to
+/// the SQLite DB (same directory users already know to keep private).
+fn queue_file_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("BULKER_QUEUE_FILE") {
+        return PathBuf::from(p);
+    }
+    crate::config::try_config()
+        .map(|c| PathBuf::from(&c.queue_db_path).with_extension("jsonl"))
+        .unwrap_or_else(|| PathBuf::from("queue.jsonl"))
+}
+
+fn load_queue(path: &Path) -> Vec<QueueEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            if l.is_empty() {
+                return None;
+            }
+            match serde_json::from_str::<QueueEntry>(l) {
+                Ok(e) => Some(e),
+                Err(_) => {
+                    eprintln!("warning: skipping malformed queue line in {}: {l}", path.display());
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Atomic save (temp file + rename) so a crash mid-write can never leave a
+/// half-written queue behind.
+fn save_queue(path: &Path, entries: &[QueueEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let mut text = String::new();
+    for e in entries {
+        text.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
+        text.push('\n');
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::write(&tmp, &text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+}
+
+/// Queue-file lines: trimmed, blank lines and `#` comments skipped.
+fn parse_queue_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Append new URLs, skipping invalid ones and exact duplicates.
+/// Returns (added, skipped).
+fn queue_add(entries: &mut Vec<QueueEntry>, urls: &[String]) -> (usize, usize) {
+    let (mut added, mut skipped) = (0, 0);
+    for u in urls {
+        let u = u.trim();
+        if u.is_empty()
+            || u.starts_with('#')
+            || !valid_url(u)
+            || entries.iter().any(|e| e.url == u)
+        {
+            skipped += 1;
+            continue;
+        }
+        entries.push(QueueEntry {
+            url: u.to_string(),
+            added_at: crate::iso_now(),
+        });
+        added += 1;
+    }
+    (added, skipped)
+}
+
+/// `bulker-rs queue <add|list|run|remove|clear>`: a persistent, resumable
+/// download queue. Items are removed (and the queue re-saved) immediately
+/// after each successful download, so interrupting a run — Ctrl+C,
+/// crash, closing the terminal — resumes from the next pending item.
+pub fn run_queue(args: &[String]) -> i32 {
+    crate::config::init();
+    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
+    let path = queue_file_path();
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let rest = &args[1..];
+    match sub {
+        "add" => {
+            let mut urls: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--file" {
+                    let Some(f) = rest.get(i + 1) else {
+                        eprintln!("--file needs a path\n{USAGE}");
+                        return 2;
+                    };
+                    match std::fs::read_to_string(f) {
+                        Ok(text) => urls.extend(parse_queue_lines(&text)),
+                        Err(e) => {
+                            eprintln!("cannot read {f}: {e}");
+                            return 1;
+                        }
+                    }
+                    i += 2;
+                } else {
+                    urls.push(rest[i].clone());
+                    i += 1;
+                }
+            }
+            if urls.is_empty() {
+                eprintln!("nothing to add\n{USAGE}");
+                return 2;
+            }
+            let mut entries = load_queue(&path);
+            let (added, skipped) = queue_add(&mut entries, &urls);
+            if let Err(e) = save_queue(&path, &entries) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!(
+                "queued {added} new item(s) ({skipped} skipped: invalid or duplicate) · {} item(s) in {}",
+                entries.len(),
+                path.display()
+            );
+            0
+        }
+        "list" => {
+            let entries = load_queue(&path);
+            if entries.is_empty() {
+                println!("queue is empty ({})", path.display());
+            } else {
+                for (i, e) in entries.iter().enumerate() {
+                    println!("{:>3}. {}  (added {})", i + 1, e.url, e.added_at);
+                }
+                println!("{} item(s) in {}", entries.len(), path.display());
+            }
+            0
+        }
+        "remove" => {
+            let Some(n) = rest.first().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n >= 1)
+            else {
+                eprintln!("`queue remove` needs a 1-based item number\n{USAGE}");
+                return 2;
+            };
+            let mut entries = load_queue(&path);
+            if n > entries.len() {
+                eprintln!("no item #{n} (queue has {} item(s))", entries.len());
+                return 1;
+            }
+            let gone = entries.remove(n - 1);
+            if let Err(e) = save_queue(&path, &entries) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!("removed #{n}: {}", gone.url);
+            0
+        }
+        "clear" => {
+            let n = load_queue(&path).len();
+            if let Err(e) = save_queue(&path, &[]) {
+                eprintln!("{e}");
+                return 1;
+            }
+            println!("cleared {n} item(s) from {}", path.display());
+            0
+        }
+        "run" => {
+            let o = match parse(rest, USAGE) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            if let Err(e) = std::fs::create_dir_all(&o.dir) {
+                eprintln!("cannot create {}: {e}", o.dir.display());
+                return 1;
+            }
+            let entries = load_queue(&path);
+            if entries.is_empty() {
+                println!("queue is empty ({}) — add URLs with: bulker-rs queue add <URL...>", path.display());
+                return 0;
+            }
+            println!("running {} queued item(s) from {}", entries.len(), path.display());
+            let total = entries.len();
+            let mut session: Vec<PathBuf> = Vec::new();
+            let mut seen: HashSet<PathBuf> = HashSet::new();
+            let mut remaining: Vec<QueueEntry> = Vec::new();
+            let mut all_ok = true;
+            for (idx, entry) in entries.iter().enumerate() {
+                println!("\n[queue {}/{}] {}", idx + 1, total, entry.url);
+                let (ok, files) = download_batch(
+                    std::slice::from_ref(&entry.url),
+                    &o.dir,
+                    o.format,
+                    o.apple_codec,
+                    o.apple_priority.as_deref(),
+                    o.segments,
+                    o.aria2c,
+                );
+                all_ok &= ok;
+                for f in files {
+                    if seen.insert(f.clone()) {
+                        session.push(f);
+                    }
+                }
+                if !ok {
+                    remaining.push(entry.clone());
+                }
+                // Persist progress now: finished items are gone for good,
+                // failed + not-yet-run items stay queued for the next run.
+                let mut pending = remaining.clone();
+                pending.extend_from_slice(&entries[idx + 1..]);
+                if let Err(e) = save_queue(&path, &pending) {
+                    eprintln!("warning: could not persist queue progress: {e}");
+                }
+                println!("Session files so far: {}", session.len());
+            }
+            if session.is_empty() {
+                println!("Nothing downloaded this run ({} item(s) remain queued).", remaining.len());
+                return if all_ok { 0 } else { 1 };
+            }
+            let do_push = match o.push {
+                Some(p) => p,
+                None => ask_yes(&format!("Push {} new file(s) to the phone?", session.len())),
+            };
+            if !do_push {
+                println!(
+                    "Skipped push. Files are in {} — push anytime with: bulker-rs push {}",
+                    o.dir.display(),
+                    o.dir.display()
+                );
+                return if all_ok { 0 } else { 1 };
+            }
+            match open_device(o.device) {
+                Err(e) => {
+                    eprintln!("{e} — {} file(s) remain in {}", session.len(), o.dir.display());
+                    1
+                }
+                Ok(serial) => {
+                    let dest = choose_dest(&serial, o.dest);
+                    let (pushed, failed) = push_files(&session, &o.dir, &serial, &dest);
+                    println!("Done: {pushed} pushed, {failed} failed. Open ClassiPod/Auxio — new tracks are in Music.");
+                    if failed > 0 || !all_ok {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            }
+        }
+        _ => {
+            eprintln!("unknown queue command '{sub}'\n{USAGE}");
+            2
+        }
+    }
+}
+
 /// `bulker-rs doctor`: name every part of the stack, whether it is OK, and
 /// exactly how to fix it if not. Exit 1 when a required part is missing.
 pub fn run_doctor() -> i32 {
@@ -1006,10 +1295,26 @@ pub fn run_doctor() -> i32 {
             println!("  [WARN] gamdl auth — {e}; fix: install gamdl (uv tool install \"gamdl[widevine]\"), then run: gamdl auth");
         }
     }
+    // Secret-file permissions: gamdl config + cookies hold login tokens —
+    // shipped installs must not leave them group/world-readable.
+    let gcfg = home_dir().join(".gamdl/config.yml");
+    if let Some(ok) = file_is_private(&gcfg) {
+        check(ok, false, "gamdl config permissions (0600)", &format!("chmod 600 {} — it contains your Apple login token", gcfg.display()));
+    }
+    if let Some(cfg) = crate::config::try_config() {
+        let cookies = PathBuf::from(&cfg.cookies_file);
+        if let Some(ok) = file_is_private(&cookies) {
+            check(ok, false, "cookies.txt permissions (0600)", &format!("chmod 600 {} — it contains your YouTube session cookies", cookies.display()));
+        }
+    }
+
     if wrapper_configured(&gtext) {
         use std::net::ToSocketAddrs;
         match wrapper_host_port(&gtext) {
             Some((host, port)) => {
+                if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+                    println!("  [WARN] wrapper_url host {host} is not loopback — the wrapper API has NO authentication; anyone who can reach it can use your Apple session. Keep wrapper_url on 127.0.0.1.");
+                }
                 let up = format!("{host}:{port}").to_socket_addrs().is_ok_and(|addrs| {
                     addrs.into_iter().any(|a| {
                         std::net::TcpStream::connect_timeout(
@@ -1086,6 +1391,60 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn queue_lines_dedupe_and_validation() {
+        // File parsing: blank lines and comments skipped, order preserved.
+        let text = "\n# my list\nhttps://youtu.be/a\n  https://music.apple.com/song/x  \n\n";
+        assert_eq!(
+            parse_queue_lines(text),
+            ["https://youtu.be/a", "https://music.apple.com/song/x"]
+        );
+        // Add: invalid (flag-like / non-URL) and duplicates skipped.
+        let mut entries: Vec<QueueEntry> = Vec::new();
+        let urls = vec![
+            "https://youtu.be/a".to_string(),
+            "https://youtu.be/a".to_string(), // duplicate within batch
+            "--exec=whoami".to_string(),      // flag injection attempt
+            "not a url".to_string(),
+            "https://music.apple.com/song/x".to_string(),
+        ];
+        let (added, skipped) = queue_add(&mut entries, &urls);
+        assert_eq!((added, skipped), (2, 3));
+        assert_eq!(entries.len(), 2);
+        // Re-adding an existing URL is a no-op (idempotent resume-friendly).
+        let (added, skipped) = queue_add(&mut entries, &["https://youtu.be/a".to_string()]);
+        assert_eq!((added, skipped), (0, 1));
+    }
+
+    #[test]
+    fn queue_file_roundtrip_and_remove() {
+        let dir = std::env::temp_dir().join(format!("bulker-queue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested/queue.jsonl"); // parent does not exist yet
+        let mut entries = Vec::new();
+        queue_add(
+            &mut entries,
+            &[
+                "https://youtu.be/a".to_string(),
+                "https://youtu.be/b".to_string(),
+            ],
+        );
+        save_queue(&path, &entries).unwrap(); // creates parent dirs, atomic rename
+        assert_eq!(load_queue(&path), entries);
+        // Simulate resumable progress: drop the finished first item, re-save.
+        entries.remove(0);
+        save_queue(&path, &entries).unwrap();
+        let left = load_queue(&path);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].url, "https://youtu.be/b");
+        // Malformed lines are skipped, valid neighbors survive.
+        std::fs::write(&path, format!("{{\"url\":\"https://youtu.be/c\",\"added_at\":\"t\"}}\nGARBAGE\n")).unwrap();
+        let got = load_queue(&path);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].url, "https://youtu.be/c");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
