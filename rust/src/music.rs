@@ -361,7 +361,6 @@ fn ytdlp_embed_args(fmt: &str) -> Vec<String> {
     }
 }
 
-/// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// `--dj-set`: write the batch's new files as a separate `.m3u` playlist
 /// under `DJ Sets/` (named after the album folder gamdl created). The mix
 /// itself stays one continuous download — this only adds the playlist
@@ -418,6 +417,95 @@ fn write_dj_playlist(dir: &Path, files: &[PathBuf]) -> Option<PathBuf> {
     Some(playlist)
 }
 
+/// ffmpeg args for the `--dj-set` tagging pass: stream-copy remux that
+/// only rewrites metadata (audio untouched). Fields chosen for
+/// ClassiPod Cover Flow, which groups albums by (Album, Album Artist),
+/// sorts tracks by track number, and uses the first embedded picture —
+/// gamdl's tags are mostly there, this fills the DJ-set specifics:
+/// one continuous mix = track 1/1, genre `DJ Mix`.
+fn dj_tag_args(file: &Path, artist: &str, album: &str, title: &str, tmp: &Path) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "-v".into(), "error".into(), "-y".into(),
+        "-i".into(), file.display().to_string(),
+        "-map".into(), "0".into(), "-c".into(), "copy".into(),
+    ];
+    for (k, v) in [
+        ("title", title),
+        ("artist", artist),
+        ("album_artist", artist),
+        ("album", album),
+        ("genre", "DJ Mix"),
+        ("track", "1/1"),
+        ("disc", "1/1"),
+    ] {
+        a.push("-metadata".into());
+        a.push(format!("{k}={v}"));
+    }
+    a.push(tmp.display().to_string());
+    a
+}
+
+/// Derive (artist, album) from gamdl's layout `<dir>/apple/<Artist>/<Album>/<file>`.
+fn dj_album_parts(dir: &Path, file: &Path) -> (String, String) {
+    if let Ok(rel) = file.strip_prefix(dir) {
+        let comps: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        // apple/<Artist>/<Album>/<file...>
+        if comps.len() >= 4 {
+            return (comps[1].clone(), comps[2].clone());
+        }
+    }
+    let parent = file
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (String::new(), parent)
+}
+
+/// `--dj-set` tagging pass. Best-effort: missing ffmpeg or a failed remux
+/// warns and leaves the file untouched (gamdl's own tags usually remain).
+/// Files are never moved or renamed — no organization step for DJ sets.
+fn tag_dj_set_files(dir: &Path, files: &[PathBuf]) -> usize {
+    if !which("ffmpeg") {
+        eprintln!("warning: --dj-set tagging skipped (ffmpeg not found)");
+        return 0;
+    }
+    let mut tagged = 0;
+    for f in files {
+        if !is_audio(f) {
+            continue;
+        }
+        let (artist, album) = dj_album_parts(dir, f);
+        let title = if album.is_empty() {
+            f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            album.clone()
+        };
+        let ext = f.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "m4a".into());
+        let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let tmp = f.with_file_name(format!(".{stem}.djtag.{ext}"));
+        let st = Command::new("ffmpeg").args(dj_tag_args(f, &artist, &album, &title, &tmp)).status();
+        match st {
+            Ok(s) if s.success() => {
+                if std::fs::rename(&tmp, f).is_ok() {
+                    tagged += 1;
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            _ => {
+                let _ = std::fs::remove_file(&tmp);
+                eprintln!("warning: DJ-set tagging failed for {}", f.display());
+            }
+        }
+    }
+    tagged
+}
+
+/// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
 fn download_batch(
@@ -428,6 +516,7 @@ fn download_batch(
     apple_priority: Option<&str>,
     segments: Option<u64>,
     aria2c: bool,
+    dj_set: bool,
 ) -> (bool, Vec<PathBuf>) {
     let (bad, good): (Vec<_>, Vec<_>) = urls.iter().partition(|u| !valid_url(u));
     for u in &bad {
@@ -462,7 +551,12 @@ fn download_batch(
                         c.to_string()
                     }
                     (None, None) => {
-                        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                        if dj_set {
+                            // DJ sets: never prompt for a codec — lossless
+                            // first with AAC fallback, one continuous file.
+                            cmd.args(["--song-codec-priority", "alac,aac"]);
+                            "alac,aac".to_string()
+                        } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                             let c = choose_apple_codec();
                             cmd.args(["--song-codec", c]);
                             c.to_string()
@@ -998,6 +1092,7 @@ pub fn run_music(args: &[String]) -> i32 {
             o.apple_priority.as_deref(),
             o.segments,
             o.aria2c,
+            o.dj_set,
         );
         all_ok &= ok;
         for f in &files {
@@ -1006,6 +1101,10 @@ pub fn run_music(args: &[String]) -> i32 {
             }
         }
         if o.dj_set {
+            let tagged = tag_dj_set_files(&o.dir, &files);
+            if tagged > 0 {
+                println!("DJ set tagging: {tagged} file(s) tagged for Cover Flow (Album/Album Artist/Genre=DJ Mix, track 1/1)");
+            }
             match write_dj_playlist(&o.dir, &files) {
                 Some(pl) => {
                     println!("DJ set playlist: {}", pl.display());
@@ -1162,7 +1261,7 @@ fn queue_add(entries: &mut Vec<QueueEntry>, urls: &[String]) -> (usize, usize) {
 /// crash, closing the terminal — resumes from the next pending item.
 pub fn run_queue(args: &[String]) -> i32 {
     crate::config::init();
-    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
+    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dj-set] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
     let path = queue_file_path();
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!("{USAGE}");
@@ -1282,11 +1381,21 @@ pub fn run_queue(args: &[String]) -> i32 {
                     o.apple_priority.as_deref(),
                     o.segments,
                     o.aria2c,
+                    o.dj_set,
                 );
                 all_ok &= ok;
-                for f in files {
+                for f in &files {
                     if seen.insert(f.clone()) {
-                        session.push(f);
+                        session.push(f.clone());
+                    }
+                }
+                if o.dj_set {
+                    let tagged = tag_dj_set_files(&o.dir, &files);
+                    if tagged > 0 {
+                        println!("DJ set tagging: {tagged} file(s) tagged for Cover Flow (Album/Album Artist/Genre=DJ Mix, track 1/1)");
+                    }
+                    if let Some(pl) = write_dj_playlist(&o.dir, &files) {
+                        println!("DJ set playlist: {}", pl.display());
                     }
                 }
                 if !ok {
@@ -1495,6 +1604,25 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn dj_tag_args_cover_flow_fields() {
+        let f = Path::new("/music/apple/Fred again/Alexandra Palace (DJ Mix)/01 mix.m4a");
+        let tmp = Path::new("/music/apple/Fred again/Alexandra Palace (DJ Mix)/.01 mix.djtag.m4a");
+        let args = dj_tag_args(f, "Fred again..", "Alexandra Palace (DJ Mix)", "Alexandra Palace (DJ Mix)", tmp);
+        let joined = args.join(" ");
+        assert!(joined.contains("-map 0 -c copy"));
+        assert!(joined.contains("album_artist=Fred again.."));
+        assert!(joined.contains("album=Alexandra Palace (DJ Mix)"));
+        assert!(joined.contains("genre=DJ Mix"));
+        assert!(joined.contains("track=1/1"));
+        // Album/artist derived from gamdl folder layout.
+        let dir = Path::new("/music");
+        assert_eq!(
+            dj_album_parts(dir, f),
+            ("Fred again".to_string(), "Alexandra Palace (DJ Mix)".to_string())
+        );
     }
 
     #[test]
