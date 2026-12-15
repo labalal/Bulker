@@ -115,6 +115,13 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
    2026-12-14 that gamdl's configured `media-user-token` mode gets a
    `DrmLicenseError` for lossless and never contacts the wrapper, while
    wrapper auth succeeds. AAC labels keep gamdl's configured auth.
+   With `--to-flac`, each new Apple `.m4a` is then transcoded in place
+   to `.flac` via ffmpeg (metadata + picture copied, original removed
+   on success, kept on failure) — for players without an ALAC decoder
+   (e.g. ClassiPod's stock ExoPlayer stack, which renders silence).
+   Only files under `<dir>/apple/` are touched; YouTube-path AAC-in-m4a
+   is never upconverted. `--dj-set` tagging runs on the transcoded
+   paths when both flags are given.
 5. Other batch → format from `--format flac|opus|mp3|m4a` or interactive
    chooser → `yt-dlp -x --audio-format <fmt> --audio-quality 0
    --restrict-filenames -o <dir>/%(uploader)s/%(title)s [%(id)s].%(ext)s

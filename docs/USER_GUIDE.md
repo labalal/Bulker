@@ -87,6 +87,7 @@ bulker-rs music "https://music.youtube.com/watch?v=…" --format opus --aria2c  
 bulker-rs music "https://music.apple.com/…" --apple-codec aac           # 256 kbps, no wrapper needed
 bulker-rs music "https://music.apple.com/…" --apple-codec alac-hires    # best lossless tier (wrapper needed)
 bulker-rs music "https://music.apple.com/…" --apple-priority alac,aac   # lossless when licensed, AAC fallback
+bulker-rs music "https://music.apple.com/…" --apple-codec alac --to-flac # ALAC download, auto-transcoded to FLAC afterwards
 
 # No URLs = interactive loop: paste lines → Enter to finish → one push prompt
 bulker-rs music
@@ -121,6 +122,14 @@ MusicDownloads/
 ```
 
 - Apple files are tagged and carry cover art (players show artwork immediately).
+- **ClassiPod + ALAC:** ClassiPod's audio engine (just_audio/ExoPlayer
+  without the FFmpeg extension) cannot decode ALAC — playback advances
+  silently. Auxio plays ALAC fine. If you want ClassiPod, download
+  with `--to-flac` (above; also works on `queue run`): Bulker
+  transcodes Apple `.m4a` downloads to FLAC losslessly in place
+  (tags + cover preserved, `.lrc` companions kept), and ClassiPod
+  plays FLAC natively. `--dj-set` tagging runs after transcoding,
+  so the two combine cleanly.
 - YouTube mp3/m4a/flac files get embedded thumbnails too. Opus files
   don't carry embedded pictures on this path (player may show no art).
 - File names keep the source ID in `[…]` so re-downloads are obvious and deduped.
