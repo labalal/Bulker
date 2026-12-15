@@ -26,7 +26,7 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn download_dir() -> PathBuf {
+pub(crate) fn download_dir() -> PathBuf {
     std::env::var("MUSIC_DOWNLOADS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home_dir().join("MusicDownloads"))
@@ -48,7 +48,7 @@ fn is_audio(p: &Path) -> bool {
 }
 
 /// All audio files under `dir`, sorted. Simple iterative walk, no walkdir crate.
-fn collect_audio(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_audio(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -66,6 +66,32 @@ fn collect_audio(dir: &Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// All audio files under `dirs`, de-duplicated and sorted.
+pub(crate) fn scan_library_files_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        for f in collect_audio(d) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The on-disk library: download dir + configured archive dir. This is
+/// the ground truth for `bulker-rs songs` — the SQLite `songs` catalog
+/// was only ever written by the removed server pipeline, so live
+/// downloads (gamdl/yt-dlp direct) must be listed from disk instead.
+pub(crate) fn scan_library_files() -> Vec<PathBuf> {
+    let mut dirs = vec![download_dir()];
+    if let Some(cfg) = crate::config::try_config() {
+        dirs.push(PathBuf::from(&cfg.songs_archive_dir));
+    }
+    scan_library_files_in(&dirs)
 }
 
 /// Files present now that were not in `before` (the shell scripts used a
@@ -336,6 +362,62 @@ fn ytdlp_embed_args(fmt: &str) -> Vec<String> {
 }
 
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
+/// `--dj-set`: write the batch's new files as a separate `.m3u` playlist
+/// under `DJ Sets/` (named after the album folder gamdl created). The mix
+/// itself stays one continuous download — this only adds the playlist
+/// entry for players that work playlist-first. ClassiPod (iPod-Classic
+/// UI) plays the local files directly after a folder scan, and can also
+/// stream them via a Subsonic server (e.g. Navidrome on the NAS), which
+/// auto-imports `.m3u` playlists placed in its playlists folder.
+fn write_dj_playlist(dir: &Path, files: &[PathBuf]) -> Option<PathBuf> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<PathBuf> = files.to_vec();
+    sorted.sort();
+    let first = &sorted[0];
+    let raw_name = first
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty() && n != "apple")
+        .unwrap_or_else(|| {
+            first
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "DJ Set".to_string())
+        });
+    let playlist_name: String = raw_name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let playlists_dir = dir.join("DJ Sets");
+    std::fs::create_dir_all(&playlists_dir).ok()?;
+    let playlist = playlists_dir.join(format!("{playlist_name}.m3u"));
+    let mut content = String::from("#EXTM3U\n");
+    for f in &sorted {
+        let title = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let rel = match f.strip_prefix(dir) {
+            Ok(rel) => format!("../{}", rel.display()),
+            Err(_) => f.display().to_string(),
+        };
+        content.push_str(&format!("#EXTINF:-1,{title}\n{rel}\n"));
+    }
+    std::fs::write(&playlist, content).ok()?;
+    Some(playlist)
+}
+
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
 fn download_batch(
@@ -726,6 +808,7 @@ struct Opts {
     dest: Option<String>,
     push: Option<bool>, // None = ask at the end
     aria2c: bool,
+    dj_set: bool,
     dry_run: bool,
     rest: Vec<String>,
 }
@@ -741,6 +824,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
         dest: None,
         push: None,
         aria2c: false,
+        dj_set: false,
         dry_run: false,
         rest: Vec::new(),
     };
@@ -801,6 +885,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
             "--push" => o.push = Some(true),
             "--no-push" => o.push = Some(false),
             "--aria2c" => o.aria2c = true,
+            "--dj-set" => o.dj_set = true,
             "--dry-run" => o.dry_run = true,
             "--" => o.rest.extend(it.by_ref().cloned()),
             "-h" | "--help" => return Err(usage.to_string()),
@@ -877,7 +962,7 @@ pub fn run_push(args: &[String]) -> i32 {
 
 pub fn run_music(args: &[String]) -> i32 {
     crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dj-set] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -915,9 +1000,23 @@ pub fn run_music(args: &[String]) -> i32 {
             o.aria2c,
         );
         all_ok &= ok;
-        for f in files {
+        for f in &files {
             if seen.insert(f.clone()) {
-                session.push(f);
+                session.push(f.clone());
+            }
+        }
+        if o.dj_set {
+            match write_dj_playlist(&o.dir, &files) {
+                Some(pl) => {
+                    println!("DJ set playlist: {}", pl.display());
+                    println!(
+                        "ClassiPod: point its local library scan at {} (files are under {}), \
+                         or copy the .m3u into your Navidrome playlists folder to stream it via Subsonic.",
+                        o.dir.display(),
+                        o.dir.join("apple").display()
+                    );
+                }
+                None => eprintln!("warning: --dj-set requested but no new files to playlist"),
             }
         }
         println!("Session files so far: {}", session.len());
@@ -1396,6 +1495,42 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn dj_playlist_written_from_batch() {
+        let dir = std::env::temp_dir().join(format!("bulker-dj-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // gamdl layout: <dir>/apple/<artist>/<album>/<file>
+        let album_dir = dir.join("apple/Fred again../Alexandra Palace (DJ Mix)");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let f1 = album_dir.join("01 Alexandra Palace (DJ Mix).m4a");
+        std::fs::write(&f1, b"x").unwrap();
+
+        // Empty batch writes nothing.
+        assert!(write_dj_playlist(&dir, &[]).is_none());
+
+        let pl = write_dj_playlist(&dir, &[f1]).expect("playlist written");
+        assert_eq!(pl, dir.join("DJ Sets/Alexandra Palace (DJ Mix).m3u"));
+        let text = std::fs::read_to_string(&pl).unwrap();
+        assert!(text.starts_with("#EXTM3U\n"));
+        assert!(text.contains("#EXTINF:-1,01 Alexandra Palace (DJ Mix)\n"));
+        assert!(text.contains("../apple/Fred again../Alexandra Palace (DJ Mix)/01 Alexandra Palace (DJ Mix).m4a\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_library_files_dedupes_and_filters() {
+        let dir = std::env::temp_dir().join(format!("bulker-libscan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.mp3"), b"").unwrap();
+        std::fs::write(dir.join("sub/b.m4a"), b"").unwrap();
+        std::fs::write(dir.join("sub/c.txt"), b"").unwrap();
+        // Same dir passed twice (download dir == archive dir) must dedupe.
+        let got = scan_library_files_in(&[dir.clone(), dir.clone()]);
+        assert_eq!(got, vec![dir.join("a.mp3"), dir.join("sub/b.m4a")]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

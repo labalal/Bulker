@@ -125,6 +125,20 @@ fn handle(method: &str, path: &str, body: &[u8]) -> (u16, serde_json::Value) {
         )
     };
     match (method, path) {
+        // Friendly root: browsers/extensions inevitably probe `/` when the
+        // user opens http://127.0.0.1:<port> by hand — answer 200 with how
+        // the pairing flow works instead of an alarming error log.
+        ("GET", "/") => (
+            200,
+            serde_json::json!({"ok": true, "part": "bridge", "service": "bulker-bridge",
+                   "howto": "Install the Bulker browser extension, sign in to YouTube Music / Apple Music, then click Send cookies / Send Apple token.",
+                   "endpoints": ["GET /health", "POST /cookies", "POST /apple-token"]}),
+        ),
+        // Browser favicon probe: 404, and the run loop suppresses its log.
+        ("GET", "/favicon.ico") => (
+            404,
+            serde_json::json!({"ok": false, "part": "route", "error": "no favicon"}),
+        ),
         ("GET", "/health") => (
             200,
             serde_json::json!({"ok": true, "part": "bridge", "service": "bulker-bridge"}),
@@ -296,7 +310,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         body.truncate(content_len.min(MAX_BODY));
         let (status, json) = handle(method, path, &body);
-        if status != 200 {
+        if status >= 400 && path != "/favicon.ico" {
             eprintln!(
                 "[bridge] ERROR part={} {} -> {json}",
                 json["part"], json["error"]
@@ -311,6 +325,20 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn root_and_favicon_routes() {
+        // Browsers probing the bridge root get a friendly 200, not an error.
+        let (status, v) = handle("GET", "/", b"");
+        assert_eq!(status, 200);
+        assert_eq!(v["ok"], true);
+        // Favicon probe: plain 404 (run loop suppresses its log line).
+        let (status, _) = handle("GET", "/favicon.ico", b"");
+        assert_eq!(status, 404);
+        // Unknown routes still error.
+        let (status, _) = handle("GET", "/nope", b"");
+        assert_eq!(status, 400);
+    }
 
     #[test]
     fn host_header_guard() {
