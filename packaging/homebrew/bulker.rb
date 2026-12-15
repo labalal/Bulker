@@ -4,15 +4,15 @@
 class Bulker < Formula
   desc "Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push to phone"
   homepage "https://github.com/labalal/Bulker"
-  version "1.2.0-beta.5"
+  version "1.0.0"
   license "MIT"
 
   if OS.mac? && Hardware::CPU.arm?
-    url "https://github.com/labalal/Bulker/releases/download/v1.2.0-beta.5/bulker-rs-macos-arm64"
-    sha256 "6dc5c230ae078f43757bec75c8f39e4d9751db3470cec27e6ae1c17d665ce06b"
+    url "https://github.com/labalal/Bulker/releases/download/v1.0.0/bulker-rs-macos-arm64"
+    sha256 "583b7d11b8a1fc47e5e92c2a2b0d8ff18452771fb72c77ecbb092b3471c00bf6"
   elsif OS.linux? && Hardware::CPU.intel?
-    url "https://github.com/labalal/Bulker/releases/download/v1.2.0-beta.5/bulker-rs-linux-x86_64"
-    sha256 "2da35bb6c4a82c5a9974c5dc90e8607cf5948362db8f593cb7c65276efa8622d"
+    url "https://github.com/labalal/Bulker/releases/download/v1.0.0/bulker-rs-linux-x86_64"
+    sha256 "433c4dff703d67f6461ae5759094785c18c0e3aec920f34daf2113e5c045e1a7"
   else
     odie "No prebuilt Bulker binary for this OS/arch — build from source: https://github.com/labalal/Bulker#install"
   end
