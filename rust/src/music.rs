@@ -536,10 +536,15 @@ fn adb(serial: &str, args: &[&str]) -> std::process::ExitStatus {
 }
 
 fn adb_supports_sync() -> bool {
+    // Modern adb: `push [--sync] ...` — the flag belongs AFTER the push
+    // subcommand. (Putting it in the global position fails with
+    // "unknown command --sync" on platform-tools 37; the old generic
+    // "--sync" help match also fires for the partition `sync` command,
+    // so match the push-specific help text.)
     Command::new("adb")
         .arg("help")
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--sync"))
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("push [--sync]"))
 }
 
 /// Candidate phone destinations: internal Music first, then a Music folder on
@@ -667,11 +672,11 @@ fn push_files(files: &[PathBuf], base: &Path, serial: &str, dest: &str) -> (usiz
     for (f, rel) in files.iter().zip(&rels) {
         let remote = format!("{music}/{rel}");
         let mut cmd = Command::new("adb");
-        cmd.args(["-s", serial]);
+        cmd.args(["-s", serial, "push"]);
         if sync {
             cmd.arg("--sync");
         }
-        let out = cmd.arg("push").arg(f).arg(&remote).output();
+        let out = cmd.arg(f).arg(&remote).output();
         match out {
             Ok(o) if o.status.success() => {
                 println!("pushed: {rel}");
