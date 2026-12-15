@@ -505,6 +505,65 @@ fn tag_dj_set_files(dir: &Path, files: &[PathBuf]) -> usize {
     tagged
 }
 
+/// Output path for a FLAC transcode of `path` (same stem, .flac extension).
+fn flac_output_path(path: &Path) -> PathBuf {
+    path.with_extension("flac")
+}
+
+/// True for files gamdl produced under `<dir>/apple/` with an .m4a
+/// extension — the only files `--to-flac` applies to (converting a
+/// YouTube-path AAC-in-m4a would be a pointless lossy upconvert).
+fn is_apple_m4a(dir: &Path, path: &Path) -> bool {
+    path.extension()
+        .map(|e| e.eq_ignore_ascii_case("m4a"))
+        .unwrap_or(false)
+        && path.strip_prefix(dir.join("apple")).is_ok()
+}
+
+/// `--to-flac` pass: transcode Apple .m4a downloads to FLAC (lossless;
+/// tags + cover preserved) because some players — notably ClassiPod's
+/// just_audio/ExoPlayer stack without the FFmpeg extension — cannot
+/// decode ALAC and render silence while appearing to play. Best-effort
+/// like `--dj-set`: missing ffmpeg or a failed conversion warns and
+/// keeps the original .m4a. The .lrc lyric companion (same stem) is
+/// left in place and still matches the .flac file by name.
+fn maybe_transcode_to_flac(dir: &Path, files: &[PathBuf], enabled: bool) -> Vec<PathBuf> {
+    if !enabled {
+        return files.to_vec();
+    }
+    if !which("ffmpeg") {
+        eprintln!("warning: --to-flac skipped (ffmpeg not found)");
+        return files.to_vec();
+    }
+    let mut out = Vec::with_capacity(files.len());
+    for f in files {
+        if !is_apple_m4a(dir, f) {
+            out.push(f.clone());
+            continue;
+        }
+        let dest = flac_output_path(f);
+        let st = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(f)
+            .args(["-map", "0", "-c:a", "flac", "-c:v", "copy"])
+            .arg(&dest)
+            .status();
+        match st {
+            Ok(s) if s.success() && dest.is_file() => {
+                let _ = std::fs::remove_file(f);
+                println!("transcoded to FLAC: {}", dest.display());
+                out.push(dest);
+            }
+            _ => {
+                let _ = std::fs::remove_file(&dest);
+                eprintln!("warning: FLAC transcode failed for {}, keeping original", f.display());
+                out.push(f.clone());
+            }
+        }
+    }
+    out
+}
+
 /// One download batch. Returns (ok, files that appeared). Apple URLs go to
 /// gamdl, everything else to yt-dlp — the shell script sent a mixed batch
 /// entirely to whichever branch matched first.
@@ -903,6 +962,10 @@ struct Opts {
     push: Option<bool>, // None = ask at the end
     aria2c: bool,
     dj_set: bool,
+    to_flac: bool,
+    strip_tags: bool,
+    from_phone: bool,
+    push_back: bool,
     dry_run: bool,
     rest: Vec<String>,
 }
@@ -919,6 +982,10 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
         push: None,
         aria2c: false,
         dj_set: false,
+        to_flac: false,
+        strip_tags: false,
+        from_phone: false,
+        push_back: false,
         dry_run: false,
         rest: Vec::new(),
     };
@@ -980,6 +1047,10 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
             "--no-push" => o.push = Some(false),
             "--aria2c" => o.aria2c = true,
             "--dj-set" => o.dj_set = true,
+            "--to-flac" => o.to_flac = true,
+            "--strip" => o.strip_tags = true,
+            "--from-phone" => o.from_phone = true,
+            "--push-back" => o.push_back = true,
             "--dry-run" => o.dry_run = true,
             "--" => o.rest.extend(it.by_ref().cloned()),
             "-h" | "--help" => return Err(usage.to_string()),
@@ -1056,7 +1127,7 @@ pub fn run_push(args: &[String]) -> i32 {
 
 pub fn run_music(args: &[String]) -> i32 {
     crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dj-set] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
+    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -1095,6 +1166,7 @@ pub fn run_music(args: &[String]) -> i32 {
             o.dj_set,
         );
         all_ok &= ok;
+        let files = maybe_transcode_to_flac(&o.dir, &files, o.to_flac);
         for f in &files {
             if seen.insert(f.clone()) {
                 session.push(f.clone());
@@ -1261,7 +1333,7 @@ fn queue_add(entries: &mut Vec<QueueEntry>, urls: &[String]) -> (usize, usize) {
 /// crash, closing the terminal — resumes from the next pending item.
 pub fn run_queue(args: &[String]) -> i32 {
     crate::config::init();
-    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dj-set] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
+    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
     let path = queue_file_path();
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!("{USAGE}");
@@ -1384,6 +1456,7 @@ pub fn run_queue(args: &[String]) -> i32 {
                     o.dj_set,
                 );
                 all_ok &= ok;
+                let files = maybe_transcode_to_flac(&o.dir, &files, o.to_flac);
                 for f in &files {
                     if seen.insert(f.clone()) {
                         session.push(f.clone());
@@ -1604,6 +1677,24 @@ mod tests {
         assert!(!wrapper_configured("  wrapper_url: null\n"));
         assert!(!wrapper_configured("  media_user_token: abc\n"));
         assert!(is_alac("alac-hires") && is_alac("alac") && !is_alac("aac"));
+    }
+
+    #[test]
+    fn to_flac_helpers() {
+        let dir = Path::new("/music");
+        let apple = Path::new("/music/apple/Coldplay/Yellow - Single/01 Yellow.m4a");
+        assert!(is_apple_m4a(dir, apple));
+        assert_eq!(
+            flac_output_path(apple),
+            Path::new("/music/apple/Coldplay/Yellow - Single/01 Yellow.flac")
+        );
+        // YouTube-path m4a (AAC) and non-m4a files are never transcoded.
+        assert!(!is_apple_m4a(dir, Path::new("/music/Blender/big.m4a")));
+        assert!(!is_apple_m4a(dir, Path::new("/music/apple/X/y.flac")));
+        assert!(!is_apple_m4a(dir, Path::new("/music/apple/X/y.txt")));
+        // Disabled = identity (same paths, no ffmpeg needed).
+        let files = vec![apple.to_path_buf()];
+        assert_eq!(maybe_transcode_to_flac(dir, &files, false), files);
     }
 
     #[test]
