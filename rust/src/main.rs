@@ -264,7 +264,26 @@ async fn cli_songs() {
         database.list_songs().unwrap_or((vec![], 0, 0))
     };
     if total == 0 {
-        println!("library is empty");
+        // The SQLite catalog is only written by the removed server
+        // pipeline; live downloads land on disk. List from disk so the
+        // command reflects reality instead of claiming "empty".
+        let files = crate::music::scan_library_files();
+        if files.is_empty() {
+            println!("library is empty (nothing in the catalog or on disk)");
+            return;
+        }
+        let total_bytes: u64 = files
+            .iter()
+            .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+            .sum();
+        let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        println!("library (on disk): {} audio file(s), {gib:.2} GiB", files.len());
+        for f in files.iter().take(200) {
+            println!("  {}", f.display());
+        }
+        if files.len() > 200 {
+            println!("  ... and {} more", files.len() - 200);
+        }
         return;
     }
     let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
