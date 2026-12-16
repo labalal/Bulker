@@ -13,14 +13,14 @@ use std::process::Command;
 
 const AUDIO_EXTS: &[&str] = &["m4a", "aac", "alac", "flac", "opus", "mp3", "ogg"];
 const DEFAULT_SERIAL: &str = "21d81470"; // the OnePlus, as hardcoded in the shell scripts
-const FORMATS: &[(&str, &str)] = &[
+pub(crate) const FORMATS: &[(&str, &str)] = &[
     ("flac", "flac (LOSSLESS CD quality, large)"),
     ("opus", "opus (best quality, small)"),
     ("mp3", "mp3 320kbps (universal)"),
     ("m4a", "m4a AAC (best quality)"),
 ];
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -83,7 +83,7 @@ pub(crate) fn scan_library_files_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The on-disk library: download dir + configured archive dir. This is
-/// the ground truth for `bulker-rs songs` — the SQLite `songs` catalog
+/// the ground truth for `bulker songs` — the SQLite `songs` catalog
 /// was only ever written by the removed server pipeline, so live
 /// downloads (gamdl/yt-dlp direct) must be listed from disk instead.
 pub(crate) fn scan_library_files() -> Vec<PathBuf> {
@@ -112,7 +112,7 @@ fn valid_url(u: &str) -> bool {
     !u.starts_with('-') && u.contains("://") && u.bytes().all(|b| b >= 0x20 && b != 0x7f)
 }
 
-fn which(prog: &str) -> bool {
+pub(crate) fn which(prog: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|d| {
             let p = d.join(prog);
@@ -134,7 +134,7 @@ fn which(prog: &str) -> bool {
 
 /// gamdl song codecs (`gamdl rip --song-codec` in gamdl 4.x). ALAC tiers are
 /// lossless Apple streams; requesting them needs wrapper-v2 (see below).
-const APPLE_CODECS: &[&str] = &[
+pub(crate) const APPLE_CODECS: &[&str] = &[
     "aac",
     "aac-he",
     "aac-binaural",
@@ -181,7 +181,7 @@ fn config_key_nonempty(config_text: &str, keys: &[&str]) -> bool {
     })
 }
 
-fn token_present(config_text: &str) -> bool {
+pub(crate) fn token_present(config_text: &str) -> bool {
     config_key_nonempty(
         config_text,
         &["media_user_token", "media-user-token", "cookies_path"],
@@ -191,12 +191,12 @@ fn token_present(config_text: &str) -> bool {
 /// Wrapper-v2 mode is what makes ALAC possible: gamdl gets FairPlay/Temari
 /// decryption contexts from a local wrapper-v2 server (Docker, default
 /// http://127.0.0.1:8080). With token/Widevine alone Apple refuses lossless.
-fn wrapper_configured(config_text: &str) -> bool {
+pub(crate) fn wrapper_configured(config_text: &str) -> bool {
     config_key_nonempty(config_text, &["wrapper_url", "wrapper-url"])
 }
 
 /// First non-empty YAML value for any of `keys` (value of `key: value`).
-fn config_value(config_text: &str, keys: &[&str]) -> Option<String> {
+pub(crate) fn config_value(config_text: &str, keys: &[&str]) -> Option<String> {
     config_text.lines().find_map(|line| {
         let (k, v) = line.split_once(':')?;
         let key = k.trim().trim_matches(['"', '\'']).to_lowercase();
@@ -208,7 +208,7 @@ fn config_value(config_text: &str, keys: &[&str]) -> Option<String> {
 
 /// Parse a wrapper URL into (host, port), defaulting the port from the scheme
 /// (https 443, otherwise 80). Returns None when no usable host is present.
-fn parse_wrapper_url(value: &str) -> Option<(String, u16)> {
+pub(crate) fn parse_wrapper_url(value: &str) -> Option<(String, u16)> {
     let v = value.trim().trim_matches(['"', '\'']);
     let (scheme, rest) = match v.split_once("://") {
         Some((s, r)) => (s.to_lowercase(), r),
@@ -253,16 +253,16 @@ fn file_is_private(_path: &Path) -> Option<bool> {
 }
 
 /// (host, port) of the configured wrapper-v2 endpoint, if parseable.
-fn wrapper_host_port(config_text: &str) -> Option<(String, u16)> {
+pub(crate) fn wrapper_host_port(config_text: &str) -> Option<(String, u16)> {
     config_value(config_text, &["wrapper_url", "wrapper-url"])
         .and_then(|v| parse_wrapper_url(&v))
 }
 
-fn gamdl_config() -> String {
+pub(crate) fn gamdl_config() -> String {
     std::fs::read_to_string(home_dir().join(".gamdl/config.yml")).unwrap_or_default()
 }
 
-fn gamdl_ready() -> Result<(), String> {
+pub(crate) fn gamdl_ready() -> Result<(), String> {
     if !which("gamdl") {
         return Err("gamdl not installed".into());
     }
@@ -630,6 +630,19 @@ fn download_batch(
                 }
                 cmd.args(gamdl_auth_args(&label));
                 let wants_alac = is_alac(&label);
+                if wants_alac && wrapper_configured(&gamdl_config()) {
+                    let wst = crate::wrapper::probe();
+                    if let Some(hint) = wst.session_fix_hint() {
+                        eprintln!("warning: ALAC requested but {hint}.");
+                    } else if !wst.endpoint_up {
+                        eprintln!(
+                            "warning: ALAC requested but wrapper-v2 is not answering at {} — \
+                             run `bulker wrapper start` (status: `bulker wrapper status`, \
+                             logs: `bulker wrapper logs`); AAC works without it.",
+                            wst.endpoint_url
+                        );
+                    }
+                }
                 if wants_alac && !wrapper_configured(&gamdl_config()) {
                     eprintln!(
                         "warning: ALAC requested but no wrapper_url in ~/.gamdl/config.yml — \
@@ -674,10 +687,20 @@ fn download_batch(
                 let conns = crate::config::try_config()
                     .map(|c| c.aria2c_connections)
                     .unwrap_or(16);
+                let quality = crate::ytdlp::youtube_quality_mode();
                 println!(
-                    "[general URL -> yt-dlp {fmt}{}]",
+                    "[general URL -> yt-dlp {fmt} · {quality}{}]",
                     if use_aria2c { " + aria2c" } else { "" }
                 );
+                let rate_kibs = crate::config::env_setting("RATE_LIMIT_KIBS")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .or_else(|| crate::config::try_config().map(|c| c.default_rate_limit_kibs))
+                    .unwrap_or(0);
+                let rate_args: Vec<String> = if rate_kibs > 0 {
+                    vec!["--rate-limit".to_string(), format!("{rate_kibs}K")]
+                } else {
+                    Vec::new()
+                };
                 let tmpl = ytdlp_output_template(dir);
                 let st = Command::new("yt-dlp")
                     .args([
@@ -689,6 +712,8 @@ fn download_batch(
                         "--restrict-filenames",
                         "-o",
                     ])
+                    .args(crate::ytdlp::format_selector_args())
+                    .args(&rate_args)
                     .arg(&tmpl)
                     .args(crate::ytdlp::auth_args())
                     .args(aria2c_yt_args(aria2c, conns, use_aria2c))
@@ -951,6 +976,54 @@ fn open_device(preferred: Option<String>) -> Result<String, String> {
 
 // --- CLI parsing ---------------------------------------------------------------
 
+/// Persisted provider defaults (`bulker settings` → `.env`, also live env):
+/// CLI flags win over these; invalid persisted values are ignored w/ a warning.
+fn default_format() -> Option<&'static str> {
+    let v = crate::config::env_setting("YOUTUBE_FORMAT")?;
+    match FORMATS.iter().find(|(n, _)| *n == v) {
+        Some((n, _)) => Some(n),
+        None => {
+            eprintln!("warning: ignoring invalid YOUTUBE_FORMAT={v} from settings (flac|opus|mp3|m4a)");
+            None
+        }
+    }
+}
+
+fn default_apple_codec() -> Option<&'static str> {
+    let v = crate::config::env_setting("APPLE_CODEC")?;
+    match APPLE_CODECS.iter().find(|n| **n == v) {
+        Some(c) => Some(c),
+        None => {
+            eprintln!("warning: ignoring invalid APPLE_CODEC={v} from settings");
+            None
+        }
+    }
+}
+
+fn default_apple_priority() -> Option<String> {
+    let v = crate::config::env_setting("APPLE_PRIORITY")?;
+    if v.split(',').all(|t| APPLE_CODECS.contains(&t.trim())) {
+        Some(v)
+    } else {
+        eprintln!("warning: ignoring invalid APPLE_PRIORITY={v} from settings");
+        None
+    }
+}
+
+fn default_segments() -> Option<u64> {
+    crate::config::env_setting("APPLE_SEGMENTS").and_then(|v| v.parse().ok())
+}
+
+fn default_aria2c() -> bool {
+    matches!(
+        crate::config::env_setting("ARIA2C_ENABLED")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 struct Opts {
     dir: PathBuf,
     device: Option<String>,
@@ -974,13 +1047,14 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
     let mut o = Opts {
         dir: download_dir(),
         device: None,
-        format: None,
-        apple_codec: None,
-        apple_priority: None,
-        segments: None,
+        // Settings-page defaults (`.env`); CLI flags below override them.
+        format: default_format(),
+        apple_codec: default_apple_codec(),
+        apple_priority: default_apple_priority(),
+        segments: default_segments(),
         dest: None,
         push: None,
-        aria2c: false,
+        aria2c: default_aria2c(),
         dj_set: false,
         to_flac: false,
         strip_tags: false,
@@ -1046,6 +1120,7 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
             "--push" => o.push = Some(true),
             "--no-push" => o.push = Some(false),
             "--aria2c" => o.aria2c = true,
+            "--no-aria2c" => o.aria2c = false,
             "--dj-set" => o.dj_set = true,
             "--to-flac" => o.to_flac = true,
             "--strip" => o.strip_tags = true,
@@ -1060,8 +1135,478 @@ fn parse(args: &[String], usage: &str) -> Result<Opts, String> {
     Ok(o)
 }
 
+// ============================ tag / detag ============================
+//
+// `bulker tag` — clean up tags on already-downloaded music so players
+// that group by tags (ClassiPod Cover Flow on the phone: albums keyed by
+// (Album, Album Artist list), tracks sorted by disc/track, cover = first
+// embedded picture) present one clean album instead of fragments.
+//
+// Rules (safe mode, the default): never overwrite a non-empty tag, only
+// fill/trim. Fixes applied per file:
+//   title        <- filename stem (leading "01 " stripped) when missing
+//   album        <- parent folder name when missing
+//   album_artist <- first split artist when missing (THE Cover Flow fix:
+//                   without it ClassiPod groups by each track's full
+//                   artist list and featured-artist tracks split off)
+//   genre        <- "DJ Mix" for DJ-mix albums when missing
+//   track/disc   <- assigned sequentially within the album group by
+//                   filename order where missing (total = group size)
+//   cover        <- embedded from cover.jpg/folder.jpg/front.jpg in the
+//                   folder when the file has no attached picture
+// `--strip` is the detagger: removes ALL format tags (stream copy).
+// `--from-phone` pulls the OnePlus Music folder over adb first;
+// `--push-back` pushes the cleaned files back. `--dry-run` prints the
+// plan + album ranking scores and writes nothing.
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FileTags {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    album_artist: Option<String>,
+    genre: Option<String>,
+    track_raw: Option<String>,
+    disc_raw: Option<String>,
+    date: Option<String>,
+    has_cover: bool,
+}
+
+fn norm_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn norm_opt(v: &Option<String>) -> Option<String> {
+    v.as_ref().map(|s| norm_ws(s)).filter(|s| !s.is_empty())
+}
+
+/// Mirror of ClassiPod's `splitArtistNames`: split on `&`, `;`, `,`, `//`
+/// and the words feat./ft./featuring/x, trim, dedupe preserving order.
+fn split_artist_names(s: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"\s*(?:[&;,]|//|\s+(?:ft\.|featuring|feat\.?|x)\s+)\s*")
+            .expect("artist split regex")
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for part in re.split(s) {
+        let t = norm_ws(part);
+        if !t.is_empty() && seen.insert(t.clone()) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// ClassiPod album identity (local files): lowercase album + the full
+/// album-artist name list (ALBUMARTIST tag, else the track artists),
+/// each split the ClassiPod way. Missing album_artist with varying
+/// featured artists therefore splits one album into several — the main
+/// thing `tag` fixes.
+fn album_identity(tags: &FileTags) -> String {
+    let album = norm_opt(&tags.album)
+        .unwrap_or_else(|| "Unknown Album".to_string())
+        .trim()
+        .to_lowercase();
+    let names: Vec<String> = if let Some(aa) = norm_opt(&tags.album_artist) {
+        split_artist_names(&aa)
+    } else if let Some(a) = norm_opt(&tags.artist) {
+        split_artist_names(&a)
+    } else {
+        vec!["Unknown Album Artist".to_string()]
+    };
+    let primary = names
+        .iter()
+        .map(|n| n.trim().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\u{1}");
+    format!("{album}\u{0}{primary}")
+}
+
+fn parse_pair(raw: &str) -> Option<(u32, Option<u32>)> {
+    let first = raw.trim().split('/').next()?;
+    let n: u32 = first.trim().parse().ok()?;
+    let total = raw.trim().split('/').nth(1).and_then(|t| t.trim().parse().ok());
+    Some((n, total))
+}
+
+fn read_tags(path: &Path) -> Option<FileTags> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path)
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let mut raw: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(tags) = v.get("format").and_then(|f| f.get("tags")).and_then(|t| t.as_object()) {
+        for (k, val) in tags {
+            if let Some(s) = val.as_str() {
+                raw.insert(k.to_lowercase(), s.to_string());
+            }
+        }
+    }
+    let has_cover = v
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .is_some_and(|streams| {
+            streams.iter().any(|s| {
+                s.get("disposition")
+                    .and_then(|d| d.get("attached_pic"))
+                    .and_then(|x| x.as_i64())
+                    == Some(1)
+            })
+        });
+    let get = |k: &str| raw.get(k).cloned();
+    Some(FileTags {
+        title: get("title"),
+        artist: get("artist"),
+        album: get("album"),
+        album_artist: get("album_artist").or_else(|| get("album artist")),
+        genre: get("genre"),
+        track_raw: get("track"),
+        disc_raw: get("disc"),
+        date: get("date").or_else(|| get("year")),
+        has_cover,
+    })
+}
+
+/// Album quality score 0–100 for Cover Flow health (100 = perfect):
+/// explicit album_artist 20, cover art 20, complete unique track numbers
+/// 20, consistent primary album artist 15, consistent album name 10,
+/// title+artist present 10, genre present 5.
+fn album_score(entries: &[&FileTags]) -> u32 {
+    if entries.is_empty() {
+        return 0;
+    }
+    let n = entries.len() as f64;
+    let ratio = |pred: &dyn Fn(&FileTags) -> bool| -> f64 {
+        entries.iter().filter(|t| pred(t)).count() as f64 / n
+    };
+    let most_common_ratio = |keys: Vec<String>| -> f64 {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for k in &keys {
+            *counts.entry(k.clone()).or_default() += 1;
+        }
+        counts.values().copied().max().unwrap_or(0) as f64 / n
+    };
+    let mut score = 0.0;
+    score += 20.0 * ratio(&|t| norm_opt(&t.album_artist).is_some());
+    score += 20.0 * ratio(&|t| t.has_cover);
+    // track numbers: present and unique within the group
+    let mut nums: Vec<u32> = entries
+        .iter()
+        .filter_map(|t| t.track_raw.as_ref().and_then(|r| parse_pair(r).map(|(n, _)| n)))
+        .collect();
+    nums.sort_unstable();
+    let unique_tracks = nums.iter().copied().collect::<std::collections::HashSet<_>>().len() as f64;
+    score += 20.0 * (unique_tracks / n).min(1.0);
+    score += 15.0 * most_common_ratio(entries.iter().map(|t| album_identity(t)).collect());
+    score += 10.0 * most_common_ratio(
+        entries
+            .iter()
+            .map(|t| norm_opt(&t.album).unwrap_or_default().to_lowercase())
+            .collect(),
+    );
+    score += 10.0 * ratio(&|t| norm_opt(&t.title).is_some() && norm_opt(&t.artist).is_some());
+    score += 5.0 * ratio(&|t| norm_opt(&t.genre).is_some());
+    score.round().clamp(0.0, 100.0) as u32
+}
+
+fn set_meta(meta: &mut Vec<(String, String)>, key: &str, value: &str) {
+    if let Some(slot) = meta.iter_mut().find(|(k, _)| k == key) {
+        slot.1 = value.to_string();
+    } else {
+        meta.push((key.to_string(), value.to_string()));
+    }
+}
+
+fn get_meta<'a>(meta: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+fn cover_candidate(dir: &Path) -> Option<PathBuf> {
+    ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.exists())
+}
+
+fn apply_tag_pass(path: &Path, meta: &[(String, String)], cover: Option<&Path>, strip: bool) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "m4a".into());
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{stem}.bulktag.{ext}"));
+    let mut args: Vec<String> = vec!["-v".into(), "error".into(), "-y".into(), "-i".into(), path.display().to_string()];
+    if let Some(c) = cover {
+        args.push("-i".into());
+        args.push(c.display().to_string());
+    }
+    args.push("-map".into());
+    args.push("0".into());
+    if cover.is_some() {
+        args.push("-map".into());
+        args.push("1".into());
+        args.push("-disposition:v".into());
+        args.push("attached_pic".into());
+    }
+    args.push("-c".into());
+    args.push("copy".into());
+    if strip {
+        args.push("-map_metadata".into());
+        args.push("-1".into());
+    } else {
+        for (k, v) in meta {
+            args.push("-metadata".into());
+            args.push(format!("{k}={v}"));
+        }
+    }
+    args.push(tmp.display().to_string());
+    let ok = Command::new("ffmpeg").args(&args).status().is_ok_and(|s| s.success());
+    if ok && std::fs::rename(&tmp, path).is_ok() {
+        true
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        false
+    }
+}
+
+fn first_adb_device(preferred: Option<&str>) -> Option<String> {
+    if let Some(s) = preferred {
+        return Some(s.to_string());
+    }
+    let out = Command::new("adb").args(["devices"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines().skip(1) {
+        let mut parts = line.split_whitespace();
+        if let (Some(serial), Some(state)) = (parts.next(), parts.next()) {
+            if state == "device" {
+                return Some(serial.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn run_tag(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bulker tag [--dir DIR] [--device SERIAL] [--dry-run] [--strip] [--from-phone] [--push-back] [DIR]\n  Clean/fill tags for Cover Flow (Album, Album Artist, track/disc, genre, cover) without overwriting non-empty tags. --strip removes ALL tags (detagger). --from-phone pulls /Music from the OnePlus first; --push-back pushes cleaned files back. --dry-run prints album ranking + planned changes only.";
+    let o = match parse(args, USAGE) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if !which("ffprobe") || !which("ffmpeg") {
+        eprintln!("tag needs ffprobe + ffmpeg on PATH (install ffmpeg)");
+        return 1;
+    }
+    let mut dir = o.rest.first().map(PathBuf::from).unwrap_or_else(|| o.dir.clone());
+    let mut serial: Option<String> = None;
+    if o.from_phone {
+        let Some(s) = first_adb_device(o.device.as_deref()) else {
+            eprintln!("--from-phone: no adb device connected");
+            return 1;
+        };
+        dir = dir.join("phone-import");
+        if std::fs::create_dir_all(&dir).is_err() {
+            eprintln!("cannot create {}", dir.display());
+            return 1;
+        }
+        println!("Pulling phone Music (device {s}) -> {} ...", dir.display());
+        let st = Command::new("adb").args(["-s", &s, "pull", "/storage/emulated/0/Music"]).arg(&dir).status();
+        if !matches!(st, Ok(x) if x.success()) {
+            eprintln!("adb pull failed: {st:?}");
+            return 1;
+        }
+        serial = Some(s);
+    }
+    if o.push_back && !o.from_phone {
+        eprintln!("warning: --push-back without --from-phone still pushes the cleaned local files to the phone");
+    }
+    let files = collect_audio(&dir);
+    if files.is_empty() {
+        println!("No audio files under {}", dir.display());
+        return 0;
+    }
+    // Read current tags for every file.
+    let mut entries: Vec<(PathBuf, FileTags)> = Vec::new();
+    for f in &files {
+        match read_tags(f) {
+            Some(t) => entries.push((f.clone(), t)),
+            None => eprintln!("warning: could not probe {}", f.display()),
+        }
+    }
+    // Group like ClassiPod: (album, primary album artist list).
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, (_, t)) in entries.iter().enumerate() {
+        groups.entry(album_identity(t)).or_default().push(i);
+    }
+    // Ranking report, worst albums first.
+    let mut ranked: Vec<(u32, String, Vec<usize>)> = groups
+        .iter()
+        .map(|(id, idxs)| (album_score(&idxs.iter().map(|&i| &entries[i].1).collect::<Vec<_>>()), id.clone(), idxs.clone()))
+        .collect();
+    ranked.sort();
+    println!("Album ranking (Cover Flow health, worst first):");
+    for (score, id, idxs) in &ranked {
+        let (album, primary) = id.split_once('\u{0}').unwrap_or((id, ""));
+        let grade = if *score >= 90 { "A" } else if *score >= 75 { "B" } else if *score >= 50 { "C" } else { "D" };
+        println!("  {grade} {score:3}  {} — {} ({} file{})", album, primary.replace('\u{1}', " & "), idxs.len(), if idxs.len() == 1 { "" } else { "s" });
+    }
+    // Planned final metadata per file.
+    struct Planned {
+        idx: usize,
+        meta: Vec<(String, String)>,
+        cover: Option<PathBuf>,
+        changes: Vec<String>,
+    }
+    let mut plans: Vec<Planned> = Vec::new();
+    for (_, idxs) in &groups {
+        // disc subgroups, tracks assigned by filename order within disc
+        let mut by_disc: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+        for &i in idxs {
+            let d = entries[i].1.disc_raw.as_ref().and_then(|r| parse_pair(r).map(|(n, _)| n)).unwrap_or(1);
+            by_disc.entry(d).or_default().push(i);
+        }
+        let max_disc = by_disc.keys().copied().max().unwrap_or(1);
+        for (disc, didxs) in &by_disc {
+            let mut sorted = didxs.clone();
+            sorted.sort_by(|&a, &b| entries[a].0.cmp(&entries[b].0));
+            let total = sorted.len() as u32;
+            let mut used: std::collections::HashSet<u32> = sorted
+                .iter()
+                .filter_map(|&i| entries[i].1.track_raw.as_ref().and_then(|r| parse_pair(r).map(|(n, _)| n)))
+                .collect();
+            let mut next = 1u32;
+            for &i in &sorted {
+                let (path, tags) = &entries[i];
+                let mut meta: Vec<(String, String)> = Vec::new();
+                let mut set = |meta: &mut Vec<(String, String)>, k: &str, v: &str| set_meta(meta, k, v);
+                // title: existing, else filename stem minus leading "01 "
+                let title = norm_opt(&tags.title).unwrap_or_else(|| {
+                    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let stem = stem.trim();
+                    let stripped = stem.split_once([' ', '-', '_']).map(|(_, rest)| rest.trim()).filter(|r| !r.is_empty());
+                    norm_ws(stripped.unwrap_or(stem))
+                });
+                set(&mut meta, "title", &title);
+                // Artist fallback from gamdl layout <dir>/[apple/]<Artist>/<Album>/<file>
+                let artist_fallback = path.strip_prefix(&dir).ok().and_then(|rel| {
+                    let comps: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                    if comps.len() >= 3 && comps[comps.len() - 3] != "apple" {
+                        Some(norm_ws(&comps[comps.len() - 3]))
+                    } else {
+                        None
+                    }
+                }).filter(|s| !s.is_empty());
+                let artist_final = norm_opt(&tags.artist).or(artist_fallback);
+                if let Some(v) = &artist_final { set(&mut meta, "artist", v); }
+                let album = norm_opt(&tags.album).unwrap_or_else(|| {
+                    path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                });
+                if !album.is_empty() { set(&mut meta, "album", &album); }
+                let album_artist = norm_opt(&tags.album_artist).or_else(|| {
+                    artist_final.as_ref().and_then(|a| split_artist_names(a).into_iter().next())
+                });
+                if let Some(v) = &album_artist { set(&mut meta, "album_artist", v); }
+                let genre = norm_opt(&tags.genre).or_else(|| {
+                    let p = path.display().to_string().to_lowercase();
+                    if album.to_lowercase().contains("dj mix") || p.contains("/dj sets/") {
+                        Some("DJ Mix".to_string())
+                    } else { None }
+                });
+                if let Some(v) = &genre { set(&mut meta, "genre", v); }
+                // track / disc (assigned or normalized)
+                let existing_track = tags.track_raw.as_ref().and_then(|r| parse_pair(r));
+                let n = match existing_track {
+                    Some((n, _)) => n,
+                    None => {
+                        while used.contains(&next) { next += 1; }
+                        used.insert(next);
+                        next
+                    }
+                };
+                let tot = existing_track.and_then(|(_, t)| t).unwrap_or(total);
+                set(&mut meta, "track", &format!("{n}/{tot}"));
+                let existing_disc = tags.disc_raw.as_ref().and_then(|r| parse_pair(r));
+                let (dn, dtot) = existing_disc.unwrap_or((*disc, None));
+                set(&mut meta, "disc", &format!("{dn}/{}", dtot.unwrap_or(max_disc)));
+                if let Some(v) = norm_opt(&tags.date) { set(&mut meta, "date", &v); }
+                // what actually changes vs current normalized tags?
+                let cur = [
+                    ("title", norm_opt(&tags.title)),
+                    ("artist", norm_opt(&tags.artist)),
+                    ("album", norm_opt(&tags.album)),
+                    ("album_artist", norm_opt(&tags.album_artist)),
+                    ("genre", norm_opt(&tags.genre)),
+                ];
+                let mut changes: Vec<String> = Vec::new();
+                for (k, cur_v) in cur {
+                    if get_meta(&meta, k).map(str::to_string) != cur_v {
+                        changes.push(k.to_string());
+                    }
+                }
+                let want_track = format!("{n}/{tot}");
+                if tags.track_raw.as_deref().map(norm_ws) != Some(want_track.clone()) { changes.push("track".into()); }
+                let want_disc = format!("{dn}/{}", dtot.unwrap_or(max_disc));
+                if tags.disc_raw.as_deref().map(norm_ws) != Some(want_disc) { changes.push("disc".into()); }
+                let cover = if tags.has_cover {
+                    None
+                } else {
+                    path.parent().and_then(cover_candidate)
+                };
+                if cover.is_some() { changes.push("cover".into()); }
+                plans.push(Planned { idx: i, meta, cover, changes });
+            }
+        }
+    }
+    plans.sort_by_key(|p| p.idx);
+    if o.strip_tags {
+        println!("Detagger: {} file(s) will lose ALL format tags.", entries.len());
+    } else {
+        for p in &plans {
+            if !p.changes.is_empty() {
+                println!("  {}: {}", entries[p.idx].0.display(), p.changes.join(", "));
+            }
+        }
+    }
+    if o.dry_run {
+        println!("Dry run — no files changed. Re-run without --dry-run to apply.");
+        return 0;
+    }
+    let mut applied = 0usize;
+    let mut failed = 0usize;
+    for p in &plans {
+        let path = &entries[p.idx].0;
+        let ok = if o.strip_tags {
+            apply_tag_pass(path, &p.meta, None, true)
+        } else if p.changes.is_empty() {
+            true
+        } else {
+            apply_tag_pass(path, &p.meta, p.cover.as_deref(), false)
+        };
+        if ok { applied += 1; } else { failed += 1; eprintln!("warning: tag pass failed for {}", path.display()); }
+    }
+    println!("Tagged {applied} file(s), {failed} failed.");
+    if o.push_back {
+        let serial = match serial.or_else(|| first_adb_device(o.device.as_deref())) {
+            Some(s) => s,
+            None => {
+                eprintln!("--push-back: no adb device connected");
+                return 1;
+            }
+        };
+        let dest = choose_dest(&serial, o.dest.clone());
+        let all: Vec<PathBuf> = entries.iter().map(|(p, _)| p.clone()).collect();
+        let (pushed, failed_push) = push_files(&all, &dir, &serial, &dest);
+        println!("Pushed back to phone: {pushed} pushed, {failed_push} failed. Rescan the folder in ClassiPod to refresh Cover Flow.");
+        if failed_push > 0 { failed += failed_push; }
+    }
+    if failed == 0 { 0 } else { 1 }
+}
+
 pub fn run_push(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: bulker-rs push [--device SERIAL] [--dest DIR] [--dry-run] [DIR]   (DIR defaults to ~/MusicDownloads; dest defaults to phone Music, picker offers SD-card volumes on a terminal)";
+    const USAGE: &str = "usage: bulker push [--device SERIAL] [--dest DIR] [--dry-run] [DIR]   (DIR defaults to ~/MusicDownloads; dest defaults to phone Music, picker offers SD-card volumes on a terminal)";
     let o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -1127,7 +1672,7 @@ pub fn run_push(args: &[String]) -> i32 {
 
 pub fn run_music(args: &[String]) -> i32 {
     crate::config::init(); // for yt-dlp auth args (browser cookies / PO provider)
-    const USAGE: &str = "usage: bulker-rs music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected.";
+    const USAGE: &str = "usage: bulker music [--dir DIR] [--device SERIAL] [--format flac|opus|mp3|m4a] [--apple-codec aac|alac|alac-lossless|alac-hires|...] [--apple-priority alac,aac] [--segments N] [--aria2c|--no-aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push] [URL ...]\n  With no URLs it loops like music-tui.sh: paste URL(s), empty line finishes, then one push prompt. ALAC needs wrapper-v2 running (see ~/.gamdl/config.yml wrapper_url). --aria2c routes yt-dlp downloads through aria2c (parallel connections per file, ARIA2C_CONNECTIONS config, default 16); gamdl/Apple is unaffected. Defaults for --format/--apple-codec/--apple-priority/--segments/--aria2c can be preset in `bulker settings` (tabbed Apple/YouTube/General page, saved to .env); explicit flags win.";
     let mut o = match parse(args, USAGE) {
         Ok(o) => o,
         Err(e) => {
@@ -1209,7 +1754,7 @@ pub fn run_music(args: &[String]) -> i32 {
     };
     if !do_push {
         println!(
-            "Skipped push. Files are in {} — push anytime with: bulker-rs push {}",
+            "Skipped push. Files are in {} — push anytime with: bulker push {}",
             o.dir.display(),
             o.dir.display()
         );
@@ -1327,13 +1872,13 @@ fn queue_add(entries: &mut Vec<QueueEntry>, urls: &[String]) -> (usize, usize) {
     (added, skipped)
 }
 
-/// `bulker-rs queue <add|list|run|remove|clear>`: a persistent, resumable
+/// `bulker queue <add|list|run|remove|clear>`: a persistent, resumable
 /// download queue. Items are removed (and the queue re-saved) immediately
 /// after each successful download, so interrupting a run — Ctrl+C,
 /// crash, closing the terminal — resumes from the next pending item.
 pub fn run_queue(args: &[String]) -> i32 {
     crate::config::init();
-    const USAGE: &str = "usage: bulker-rs queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
+    const USAGE: &str = "usage: bulker queue <command>\n  queue add <URL...> | queue add --file <links.txt>\n  queue list\n  queue run [--dir DIR] [--format flac|opus|mp3|m4a] [--apple-codec CODE] [--apple-priority LIST] [--segments N] [--aria2c] [--dj-set] [--to-flac] [--dest DIR] [--push|--no-push]\n  queue remove <N>   (1-based, as shown by `queue list`)\n  queue clear";
     let path = queue_file_path();
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!("{USAGE}");
@@ -1434,7 +1979,7 @@ pub fn run_queue(args: &[String]) -> i32 {
             }
             let entries = load_queue(&path);
             if entries.is_empty() {
-                println!("queue is empty ({}) — add URLs with: bulker-rs queue add <URL...>", path.display());
+                println!("queue is empty ({}) — add URLs with: bulker queue add <URL...>", path.display());
                 return 0;
             }
             println!("running {} queued item(s) from {}", entries.len(), path.display());
@@ -1493,7 +2038,7 @@ pub fn run_queue(args: &[String]) -> i32 {
             };
             if !do_push {
                 println!(
-                    "Skipped push. Files are in {} — push anytime with: bulker-rs push {}",
+                    "Skipped push. Files are in {} — push anytime with: bulker push {}",
                     o.dir.display(),
                     o.dir.display()
                 );
@@ -1523,7 +2068,7 @@ pub fn run_queue(args: &[String]) -> i32 {
     }
 }
 
-/// `bulker-rs doctor`: name every part of the stack, whether it is OK, and
+/// `bulker doctor`: name every part of the stack, whether it is OK, and
 /// exactly how to fix it if not. Exit 1 when a required part is missing.
 pub fn run_doctor() -> i32 {
     crate::config::init();
@@ -1620,13 +2165,66 @@ pub fn run_doctor() -> i32 {
         println!("  [WARN] wrapper-v2 — not configured in ~/.gamdl/config.yml; ALAC lossless will be refused by Apple (AAC still works)");
     }
 
+    // Container-level wrapper-v2 state (the TCP probe above only says the
+    // port answers). `bulker wrapper start|stop|logs|open` controls it.
+    {
+        let wst = crate::wrapper::probe();
+        if let Some(v) = &wst.gamdl_version {
+            println!("  [INFO] gamdl version: {v}");
+        }
+        match &wst.container {
+            Some(c) if c.running => check(
+                true,
+                false,
+                &format!("wrapper-v2 container {} ({})", c.name, c.status),
+                "",
+            ),
+            Some(c) => check(
+                false,
+                false,
+                &format!("wrapper-v2 container {} ({})", c.name, c.status),
+                "`bulker wrapper start` (or `bulker wrapper logs` to see why it stopped) — AAC works without it",
+            ),
+            None if wst.docker_daemon_down => check(
+                false,
+                false,
+                "wrapper-v2 container",
+                "docker daemon is not responding — start Docker, then `bulker wrapper start`",
+            ),
+            None => check(
+                false,
+                false,
+                "wrapper-v2 container",
+                "no wrapper-v2 container found — `bulker wrapper start` (setup steps in `bulker wrapper status`)",
+            ),
+        }
+        if wst.session_state.as_deref() == Some("logged_out") {
+            check(
+                false,
+                false,
+                "wrapper-v2 Apple session (logged_out — ALAC fails with HTTP 502)",
+                "run `gamdl auth`, choose wrapper auth, and complete the Apple ID + 2FA login through the wrapper",
+            );
+        } else if wst.session_state.is_some() {
+            check(
+                true,
+                false,
+                &format!(
+                    "wrapper-v2 Apple session ({})",
+                    wst.session_state.as_deref().unwrap_or("?")
+                ),
+                "",
+            );
+        }
+    }
+
     let cfg = crate::config::try_config();
     let yt_ok = cfg.is_some_and(|c| {
         c.youtube_cookies_from_browser.is_some()
             || c.ytdlp_plugin_dir.is_some()
             || std::path::Path::new(&c.cookies_file).exists()
     });
-    check(yt_ok, false, "YouTube auth (browser cookies / PO plugin / cookies.txt)", "set YT_COOKIES_FROM_BROWSER=firefox (signed into YouTube Music there), or run `bulker-rs bridge` and send cookies from the browser extension, or export cookies.txt");
+    check(yt_ok, false, "YouTube auth (browser cookies / PO plugin / cookies.txt)", "set YT_COOKIES_FROM_BROWSER=firefox (signed into YouTube Music there), or run `bulker bridge` and send cookies from the browser extension, or export cookies.txt");
     if let Ok(devs) = adb_devices() {
         let connected: Vec<&str> = devs
             .iter()
@@ -1635,7 +2233,7 @@ pub fn run_doctor() -> i32 {
             .collect();
         if connected.is_empty() {
             println!(
-                "  [WARN] adb device — none connected right now (only needed for `bulker-rs push`)"
+                "  [WARN] adb device — none connected right now (only needed for `bulker push`)"
             );
         } else {
             println!("  [PASS] adb device: {}", connected.join(", "));
@@ -1695,6 +2293,43 @@ mod tests {
         // Disabled = identity (same paths, no ffmpeg needed).
         let files = vec![apple.to_path_buf()];
         assert_eq!(maybe_transcode_to_flac(dir, &files, false), files);
+    }
+
+    #[test]
+    fn split_artists_classipod_parity() {
+        // ClassiPod splitArtistNames: &, ;, ,, //, feat./ft./featuring/x
+        assert_eq!(split_artist_names("Fred again.. & Thomas Bangalter"), ["Fred again..", "Thomas Bangalter"]);
+        assert_eq!(split_artist_names("Artist feat. Someone"), ["Artist", "Someone"]);
+        assert_eq!(split_artist_names("A, B; C x D"), ["A", "B", "C", "D"]);
+        assert_eq!(split_artist_names("A & A"), ["A"]); // deduped
+        assert_eq!(split_artist_names("  Various  Artists "), ["Various Artists"]);
+    }
+
+    #[test]
+    fn album_identity_and_score() {
+        let mut t = FileTags {
+            title: Some("One".into()),
+            artist: Some("Fred again.. feat. Someone".into()),
+            album: Some("Alexandra Palace (DJ Mix)".into()),
+            album_artist: Some("Fred again..".into()),
+            genre: Some("DJ Mix".into()),
+            track_raw: Some("1/1".into()),
+            disc_raw: Some("1/1".into()),
+            date: Some("2026".into()),
+            has_cover: true,
+        };
+        let id = album_identity(&t);
+        // identity uses the full album-artist list, lowercased
+        assert_eq!(id, "alexandra palace (dj mix)\u{0}fred again..");
+        assert_eq!(album_score(&[&t]), 100);
+        // bare file: only consistent-album/primary points (10 + 15)
+        t = FileTags::default();
+        assert_eq!(album_score(&[&t]), 25);
+        // missing album_artist falls back to full split artist list -> feat. splits identity
+        let mut u = FileTags::default();
+        u.album = Some("Album".into());
+        u.artist = Some("A feat. B".into());
+        assert!(album_identity(&u).contains("a\u{1}b"));
     }
 
     #[test]

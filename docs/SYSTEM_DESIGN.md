@@ -32,12 +32,12 @@ run-to-completion except `bridge`, which is an explicit foreground listener).
 
 ```text
                          ┌────────────────────────────────────────────┐
- browser extension ─────►│ bulker-rs bridge  127.0.0.1:37645          │
+ browser extension ─────►│ bulker bridge  127.0.0.1:37645          │
  (Chromium/Gecko)        │  writes cookies.txt + ~/.gamdl/config.yml  │
                          └──────────────────┬─────────────────────────┘
                                             │ (files, scored by `doctor`)
 ┌──────────┐   argv/stdin    ┌──────────────▼─────────────────────────┐
-│  user /  │ ──────────────► │ bulker-rs                              │
+│  user /  │ ──────────────► │ bulker                              │
 │  scripts │                 │  main.rs dispatch (hand-rolled, no    │
 │          │                 │  clap) ──► music.rs ──► engine router  │
 └──────────┘                 └──────┬───────────────┬─────────────────┘
@@ -57,15 +57,15 @@ run-to-completion except `bridge`, which is an explicit foreground listener).
                                 ~/MusicDownloads (+ apple/ subdir)
                                     │  before/after snapshot diff
                                     ▼
-                              bulker-rs push ──adb──► phone Music/
+                              bulker push ──adb──► phone Music/
                                     (dest picker, --sync, one mkdir batch)
 
-   bulker-rs doctor  ── probes PATH binaries, ~/.gamdl/config.yml
+   bulker doctor  ── probes PATH binaries, ~/.gamdl/config.yml
                         (token/cookies/wrapper_url), wrapper TCP endpoint,
                         YouTube auth presence, adb devices; exit 1 iff a
                         *required* part fails.
-   bulker-rs songs   ── reads SQLite catalog (queue.db: songs table)
-   bulker-rs check   ── yt-dlp metadata only; exit 0 iff Premium itag 774
+   bulker songs   ── reads SQLite catalog (queue.db: songs table)
+   bulker check   ── yt-dlp metadata only; exit 0 iff Premium itag 774
 ```
 
 ## 3. Components (module map, live vs dead)
@@ -97,7 +97,7 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
 
 ## 4. Key flows
 
-### 4.1 `bulker-rs music [URL …]`
+### 4.1 `bulker music [URL …]`
 
 1. `config::init()` (needed for yt-dlp auth args).
 2. Partition input: `valid_url()` (rejects `-flag` injection and control
@@ -145,7 +145,7 @@ wire `tag.rs`/`organizer.rs` in, or delete them. See FEATURES.md P0.
 Interactive mode (no URL args) loops: paste line(s) → batch → "download
 more?" prompt. EOF on stdin ends cleanly, so piped input works.
 
-### 4.2 `bulker-rs push [DIR]`
+### 4.2 `bulker push [DIR]`
 
 Collect audio under `DIR` (default `~/MusicDownloads`, overridable via
 `MUSIC_DOWNLOADS_DIR` / `--dir`, terminal folder picker when interactive),
@@ -159,7 +159,7 @@ preserving its relative path, prefer `adb push --sync` when supported,
 best-effort media-scanner broadcast. `--dry-run` lists without touching a
 device.
 
-### 4.3 `bulker-rs bridge`
+### 4.3 `bulker bridge`
 
 Binds `127.0.0.1:37645` only (`--port` override). Receives the browser
 extension's handshake and writes the two auth artifacts users used to
@@ -167,7 +167,7 @@ export by hand: Netscape `cookies.txt` for yt-dlp and the gamdl config
 token/cookies entries. It is a foreground process the user stops with
 Ctrl+C; it never binds a non-loopback interface.
 
-### 4.4 `bulker-rs doctor`
+### 4.4 `bulker doctor`
 
 Probes, in order: `yt-dlp`, `ffmpeg` (required); `aria2c`, `bun`
 (**optional** — no live path needs them, see ADR-3); gamdl auth (warn);
@@ -288,11 +288,11 @@ Adding a new source or codec should touch only these seams:
 | Unit logic (classify, quote, device resolve, wrapper parse, bridge format, auth preference…) | `cargo test --manifest-path rust/Cargo.toml` | 18 passed pre-branch; +1 wrapper-URL test in this branch |
 | Types/lints | `cargo clippy --all-targets` | compiles; **92 warnings**, overwhelmingly dead-code from ADR-1 leftovers — cleanup is P0 in FEATURES.md, not hidden here |
 | Formatting | `cargo fmt --check` | **dirty** on `main` (trailing-whitespace etc.) — run `cargo fmt` in the cleanup branch, do not mix silently |
-| Setup health | `bulker-rs doctor` | pre-fix: exit 1 (`aria2c` required-fail). Post-fix: required parts pass; wrapper/YT-auth/adb-device are warnings on this machine |
-| Apple AAC download | `bulker-rs music <apple-url> --apple-codec aac --no-push` | manual; needs gamdl auth (present on audit machine) |
+| Setup health | `bulker doctor` | pre-fix: exit 1 (`aria2c` required-fail). Post-fix: required parts pass; wrapper/YT-auth/adb-device are warnings on this machine |
+| Apple AAC download | `bulker music <apple-url> --apple-codec aac --no-push` | manual; needs gamdl auth (present on audit machine) |
 | Apple ALAC download | same with `--apple-codec alac` | **blocked on audit machine**: wrapper_url configured but nothing listening on the endpoint — see APPLE_ALAC.md |
-| YouTube Premium check | `bulker-rs check <music-url>` | manual; exit code proves itag 774 availability for current auth |
-| Push | `bulker-rs push --dry-run`, then real push | manual; needs a USB/Wi-Fi adb device |
+| YouTube Premium check | `bulker check <music-url>` | manual; exit code proves itag 774 availability for current auth |
+| Push | `bulker push --dry-run`, then real push | manual; needs a USB/Wi-Fi adb device |
 
 CI note: `.github/workflows/rust.yml` only builds/releases on `v*` tags.
 There is no test/clippy gate on push/PR — adding one is FEATURES.md P0.

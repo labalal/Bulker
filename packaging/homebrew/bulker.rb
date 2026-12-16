@@ -23,7 +23,7 @@ class Bulker < Formula
   depends_on "android-platform-tools"
 
   def install
-    bin.install Dir["bulker-rs-*"].first => "bulker-rs"
+    bin.install Dir["bulker-*"].first => "bulker"
   end
 
   def caveats
@@ -36,15 +36,15 @@ class Bulker < Formula
                                     echo 'export YT_COOKIES_FROM_BROWSER=firefox' >> ~/.zshrc  # or ~/.bashrc
                                       (alternative: cookies.txt — see Bulker README "YouTube Music auth")
                                       (or easiest: install the Bulker browser extension, run
-                                       bulker-rs bridge, click "Send cookies / Send Apple token")
-        3. Check everything:        bulker-rs doctor     # names any broken part + its fix
-        4. Run:                     bulker-rs            # TUI menu
-                                    bulker-rs music      # paste-URL download loop
-                                    bulker-rs push       # send music to your phone (USB, android-platform-tools)
+                                       bulker bridge, click "Send cookies / Send Apple token")
+        3. Check everything:        bulker doctor     # names any broken part + its fix
+        4. Run:                     bulker            # TUI menu
+                                    bulker music      # paste-URL download loop
+                                    bulker push       # send music to your phone (USB, android-platform-tools)
     EOS
   end
 
   test do
-    assert_match "usage:", shell_output("#{bin}/bulker-rs not-a-command 2>&1", 2)
+    assert_match "usage:", shell_output("#{bin}/bulker not-a-command 2>&1", 2)
   end
 end

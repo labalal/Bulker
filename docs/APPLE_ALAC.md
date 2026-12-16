@@ -23,7 +23,7 @@ Bulker does **not** decrypt Apple DRM and must never try to. The split is:
 | wrapper-v2 checkout | ❌ none found under `$HOME` (maxdepth 3) |
 | Apple Music build-1109 package | ❌ no `.apk`/`.apkm` found under `$HOME` (maxdepth 4) |
 | Docker access | ❌ `docker ps` → permission denied on `/var/run/docker.sock`; user is not in the `docker` group, and there is no passwordless sudo in this session |
-| `bulker-rs doctor` | gamdl auth PASS; wrapper WARN *"not reachable"* — matches the table above |
+| `bulker doctor` | gamdl auth PASS; wrapper WARN *"not reachable"* — matches the table above |
 
 **Conclusion:** the Bulker/gamdl side is correctly wired. ALAC cannot work
 until a wrapper-v2 service is actually running at the configured URL,
@@ -101,7 +101,7 @@ phone at all — pass the `.apkm` to `build-docker.sh`.
    so gamdl never used the wrapper. Direct gamdl with
    `--auth-mode wrapper` succeeded immediately. Bulker now forces
    `--auth-mode wrapper` for ALAC-prefixed codec labels (and
-   `alac,…` priority lists), so `bulker-rs music --apple-codec alac`
+   `alac,…` priority lists), so `bulker music --apple-codec alac`
    works end-to-end; AAC labels keep the configured token auth.
 6. **Proof:** Coldplay *Yellow* (single) via Bulker → `.m4a`
    verified by ffprobe: `alac`, 44100 Hz, s16p (16-bit), ~1003 kb/s,
@@ -124,7 +124,7 @@ SHA-256 in the profile, so a genuine build-1109 package passes and
 anything else fails the build before any of it runs. Until an exact
 package (or an upstream profile for a current build) is available,
 AAC via gamdl token/cookies remains the working Apple path:
-`bulker-rs music <url> --apple-codec aac`.
+`bulker music <url> --apple-codec aac`.
 
 ## Runbook (upstream-verified, wrapper-v2 1.x + gamdl 4.x)
 
@@ -158,8 +158,8 @@ curl -fsS http://127.0.0.1:8080/session  # login state; first run walks you thro
 #    gamdl also accepts --auth-mode wrapper / --wrapper-url flags.
 
 # 4. Bulker-side proof
-bulker-rs doctor                          # wrapper line must flip to [PASS] at the configured host:port
-bulker-rs music "https://music.apple.com/us/album/…" --apple-codec alac --no-push
+bulker doctor                          # wrapper line must flip to [PASS] at the configured host:port
+bulker music "https://music.apple.com/us/album/…" --apple-codec alac --no-push
 
 # 5. Verify you actually got lossless (exit-code success is NOT proof)
 ffprobe -hide_banner ~/MusicDownloads/apple/<track>.m4a
@@ -170,9 +170,9 @@ ffprobe -hide_banner ~/MusicDownloads/apple/<track>.m4a
 Safe download forms once the wrapper is up:
 
 ```bash
-bulker-rs music "<apple-url>" --apple-codec alac-hires --no-push        # best tier available
-bulker-rs music "<apple-url>" --apple-priority alac,aac --no-push       # lossless when licensed, AAC per-track fallback
-bulker-rs music "<apple-url>" --apple-codec aac --no-push               # no wrapper needed at all
+bulker music "<apple-url>" --apple-codec alac-hires --no-push        # best tier available
+bulker music "<apple-url>" --apple-priority alac,aac --no-push       # lossless when licensed, AAC per-track fallback
+bulker music "<apple-url>" --apple-codec aac --no-push               # no wrapper needed at all
 ```
 
 ## Troubleshooting
@@ -180,7 +180,7 @@ bulker-rs music "<apple-url>" --apple-codec aac --no-push               # no wra
 | Symptom | Likely cause → fix |
 |---------|-------------------|
 | `doctor` wrapper WARN, curl refused | Wrapper not running → step 2; check `docker compose ps`, `docker compose logs` |
-| Wrapper up, `bulker-rs doctor` still WARN | `wrapper_url` host/port ≠ where wrapper listens → doctor now probes the **configured** URL; align config and compose binding (keep it loopback) |
+| Wrapper up, `bulker doctor` still WARN | `wrapper_url` host/port ≠ where wrapper listens → doctor now probes the **configured** URL; align config and compose binding (keep it loopback) |
 | gamdl: licence/stream errors on ALAC, AAC works | Session not logged in / expired in wrapper → `curl /session`, redo login+2FA; do **not** `docker compose down -v` (destroys device identity + cached session) |
 | `DrmLicenseError: Unable to obtain or process DRM license` on ALAC, no wrapper traffic in its logs | gamdl is using `auth.mode: media-user-token` (Widevine) which Apple refuses for lossless. Bulker forces `--auth-mode wrapper` for ALAC labels; direct gamdl needs the flag (or `auth.mode: wrapper` in config) |
 | `authentication_failed` with `unhandled_dialog` in wrapper logs on first login | SMS-2FA account hits a dialog the worker can't answer (only `"Sign In"` is handled). Complete browser 2FA at music.apple.com first, then retry login; submit the SMS code via `/session/challenge` when `status:"challenge"` appears |

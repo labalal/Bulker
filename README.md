@@ -430,14 +430,14 @@ GET  /api/quality?url=    → Check Premium quality
 GET  /api/songs           → Library catalog (songs, total, GiB)
 
 // CLI Commands
-bulker-rs music [URL ...]      # Download loop (music-tui.sh port): Apple Music -> gamdl AAC, other URLs -> yt-dlp chosen format, one push prompt at the end
-bulker-rs push [DIR]           # Push audio files to the phone over adb (push-music.sh port, default ~/MusicDownloads)
-bulker-rs check <url>          # Quality check (no server)
-bulker-rs songs                # List library (no server)
-bulker-rs phone-scan [--device] [--max-bitrate] [--no-dry-run]
-bulker-rs phone-list [--device]
-bulker-rs queue-from-file <file.txt>
-bulker-rs archive-tui
+bulker music [URL ...]      # Download loop (music-tui.sh port): Apple Music -> gamdl AAC, other URLs -> yt-dlp chosen format, one push prompt at the end
+bulker push [DIR]           # Push audio files to the phone over adb (push-music.sh port, default ~/MusicDownloads)
+bulker check <url>          # Quality check (no server)
+bulker songs                # List library (no server)
+bulker phone-scan [--device] [--max-bitrate] [--no-dry-run]
+bulker phone-list [--device]
+bulker queue-from-file <file.txt>
+bulker archive-tui
 ```
 
 ---
@@ -520,9 +520,9 @@ brew tap labalal/bulker
 brew install bulker
 ```
 
-Manual install: download `bulker-rs-linux-x86_64` or `bulker-rs-macos-arm64` from the [latest release](https://github.com/labalal/Bulker/releases), verify with the `.sha256` file, `chmod +x`, and put it on your PATH.
+Manual install: download `bulker-linux-x86_64` or `bulker-macos-arm64` from the [latest release](https://github.com/labalal/Bulker/releases), verify with the `.sha256` file, `chmod +x`, and put it on your PATH.
 
-Unofficial browser extension: [`extensions/browser/`](extensions/browser) — one MV3 extension for Chromium-based browsers (Chrome/Edge/Brave/Arc: `chrome://extensions` → enable Developer mode → Load unpacked) and Gecko-based ones (Firefox/Zen: `about:debugging` → Load Temporary Add-on). Flow: sign in to YouTube Music / music.apple.com in the browser, run `bulker-rs bridge` in a terminal, click **🍪 Send YouTube cookies** or **🔑 Send Apple Music token** in the extension popup — it extracts the session cookies / `media-user-token` via the browser `cookies` API and hands them to Bulker over `127.0.0.1:37645`; Bulker writes `cookies.txt` for yt-dlp and updates `~/.gamdl/config.yml` for gamdl. The popup also copies a ready `bulker-rs music "<page url>"` command. (`bulker-rs doctor` checks every part of this setup and names the fix for any that fail.) Dependencies by hand — Arch: `sudo pacman -S yt-dlp ffmpeg aria2 android-tools`, Debian/Ubuntu: `sudo apt install yt-dlp ffmpeg aria2 android-tools`, Fedora: `sudo dnf install yt-dlp ffmpeg aria2 android-tools`, macOS: `brew install yt-dlp ffmpeg aria2 android-platform-tools`. Apple Music support additionally needs gamdl: `uv tool install "gamdl[widevine]"` (then `gamdl auth`).
+Unofficial browser extension: [`extensions/browser/`](extensions/browser) — one MV3 extension for Chromium-based browsers (Chrome/Edge/Brave/Arc: `chrome://extensions` → enable Developer mode → Load unpacked) and Gecko-based ones (Firefox/Zen: `about:debugging` → Load Temporary Add-on). Flow: sign in to YouTube Music / music.apple.com in the browser, run `bulker bridge` in a terminal, click **🍪 Send YouTube cookies** or **🔑 Send Apple Music token** in the extension popup — it extracts the session cookies / `media-user-token` via the browser `cookies` API and hands them to Bulker over `127.0.0.1:37645`; Bulker writes `cookies.txt` for yt-dlp and updates `~/.gamdl/config.yml` for gamdl. The popup also copies a ready `bulker music "<page url>"` command. (`bulker doctor` checks every part of this setup and names the fix for any that fail.) Dependencies by hand — Arch: `sudo pacman -S yt-dlp ffmpeg aria2 android-tools`, Debian/Ubuntu: `sudo apt install yt-dlp ffmpeg aria2 android-tools`, Fedora: `sudo dnf install yt-dlp ffmpeg aria2 android-tools`, macOS: `brew install yt-dlp ffmpeg aria2 android-platform-tools`. Apple Music support additionally needs gamdl: `uv tool install "gamdl[widevine]"` (then `gamdl auth`).
 
 Building from source (developers; `mise` is optional, plain cargo works): `cargo build --release --manifest-path rust/Cargo.toml`.
 
@@ -545,6 +545,35 @@ cargo run -- push        # push with destination picker directly
 Apple URLs go through [gamdl](https://github.com/glomatico/gamdl) 4.x (on Arch: `uv tool install "gamdl[widevine]"` — there is no official pacman package). `--apple-codec` accepts `aac` (256 kbps, default), `atmos`, `alac` (best lossless tier), `alac-lossless` (≤48 kHz) and `alac-hires` (>48 kHz, up to 24-bit/192 kHz); `--apple-priority alac,aac` falls back per track. There is no "10-bit" audio tier — bit depth for lossless tops out at 24-bit.
 
 **ALAC requires wrapper-v2**: Apple refuses lossless licenses to plain token/Widevine auth. Run [wrapper-v2](https://github.com/glomatico/wrapper-v2) in Docker (`./tools/build-docker.sh "<your Apple Music 3.6.0-beta build 1109 .apk>" --arch x86_64 && docker compose up -d`, binds `127.0.0.1:8080`), point `auth.wrapper_url` in `~/.gamdl/config.yml` at it, and gamdl handles FairPlay/Temari decryption locally. AAC works with cookies/token alone. gamdl 4 downloads with a native concurrent segment streamer (`--segments` here maps to `--segment-concurrency`); aria2c is not used on this path.
+
+**Controlling wrapper-v2 from Bulker** (`bulker wrapper`, or menu item 6 in the no-args TUI, which shows live `● running / ○ stopped` status):
+
+```bash
+bulker wrapper status          # gamdl version/auth + docker, image, container, endpoint reachability
+bulker wrapper start           # docker compose up -d, then waits until the endpoint answers
+bulker wrapper stop            # docker compose stop (keeps container + wrapper_data volume)
+bulker wrapper restart|toggle  # restart, or start-if-stopped / stop-if-running
+bulker wrapper logs [--follow] [--tail N]   # container logs
+bulker wrapper open [--print]  # open http://127.0.0.1:8080 in the browser (xdg-open/open)
+bulker wrapper url             # print only the endpoint URL (scriptable)
+```
+
+Discovery: the endpoint comes from `$WRAPPER_URL`, else `wrapper_url` in `~/.gamdl/config.yml`, else `http://127.0.0.1:8080`; the compose file is found in `$WRAPPER_V2_DIR`/`$WRAPPER_DIR`, `~/wrapper-v2`, `~/Projects/wrapper-v2`, or the running container's `com.docker.compose.project.working_dir` label; the container/image are matched by "wrapper" in their `docker ps`/`docker images` names. `bulker doctor` also reports the container state, and an ALAC download warns with the exact `bulker wrapper start` fix when the wrapper isn't answering.
+
+**`Session: Apple Music or wrapper request failed (HTTP 502)` on ALAC?** The container is up but nobody is logged into its Apple session (`GET /session` → `"state":"logged_out"`, logs show `session_validation_failed` on `/session/restore`): ALAC forces gamdl into wrapper auth, the wrapper cannot validate a cached session, and gamdl dies before downloading. Fix once: run `gamdl auth`, choose wrapper auth, and complete the Apple ID + 2FA login through the wrapper — then ALAC works again (AAC via token/cookies is unaffected). `bulker wrapper status`, `bulker doctor`, and the settings page all show this state with the fix inline.
+
+### Settings page (per-provider, tabbed)
+
+```bash
+bulker settings                    # dynamic TUI (menu item 7): tabs per provider
+bulker settings --tab youtube      # start on a tab: apple | youtube | general
+bulker settings show               # non-interactive dump of every value
+printf 'q\n' | bulker settings     # pipes get the line-based version of the same page
+```
+
+Tabs are kept separate because the providers differ in everything: **Apple Music** (glassy pink accent — default gamdl codec incl. ALAC tiers, codec fallback priority, segment concurrency, plus live gamdl/wrapper/session status) and **YouTube** (red accent — default format, Premium quality control, browser-cookie/PO-plugin auth, aria2c) and **General** (teal — downloads dir, YouTube rate limit, wrapper endpoint/checkout). In the TUI: `↑/↓` move, `Tab`/`a`/`y`/`g` switch tabs, `Enter` edits in place (choice list or text field), `w` opens wrapper controls, `q` quits. Values are saved to `.env` in the Bulker base dir and apply to new downloads immediately; explicit CLI flags (`--format`, `--apple-codec`, `--segments`, `--aria2c/--no-aria2c`, …) always win over saved defaults.
+
+**YouTube quality control** (`YOUTUBE_QUALITY`): `premium-only` downloads only Premium's 256kbps Opus (itag 774) and fails tracks that don't offer it; `premium-preferred` (default) tries 774, then the best native Opus, then best audio; `best` is yt-dlp's own best-audio default. Premium tiers need Premium auth (browser cookies / PO plugin / Premium `cookies.txt`) — the YouTube tab shows the effective auth args.
 
 ### YouTube Music auth (no cookies.txt export)
 

@@ -14,9 +14,12 @@ mod perf;
 pub mod plugin;
 mod queue_organizer;
 pub mod security;
+mod settings;
+mod settings_tui;
 mod sqlite;
 mod tag;
 mod tui;
+mod wrapper;
 mod ytdlp;
 
 
@@ -247,7 +250,7 @@ fn cleanup_existing_mess() {
 
 
 
-/// CLI subcommand: `bulker-rs check <url>` -- runs against yt-dlp directly,
+/// CLI subcommand: `bulker check <url>` -- runs against yt-dlp directly,
 /// no server needed. Part of the "CLI tools" role.
 async fn cli_songs() {
     config::init();
@@ -379,7 +382,7 @@ async fn cli_queue_from_file(file_path: String) {
     
     persist_now();
     println!("\nDone! Queued {} songs.", queued);
-    println!("Queued in the local queue database (use 'bulker-rs music' to download URLs directly).");
+    println!("Queued in the local queue database (use 'bulker music' to download URLs directly).");
 }
 
 async fn cli_archive_tui() {
@@ -438,7 +441,7 @@ async fn main() {
         cli_songs().await;
         return;
     } else if args.len() >= 2 && args[1] == "queue-from-file" {
-        let file_path = args.get(2).expect("Usage: bulker-rs queue-from-file <file.txt>");
+        let file_path = args.get(2).expect("Usage: bulker queue-from-file <file.txt>");
         cli_queue_from_file(file_path.clone()).await;
         return;
     } else if args.len() >= 2 && args[1] == "archive-tui" {
@@ -458,13 +461,22 @@ async fn main() {
     } else if args.len() >= 2 && args[1] == "bridge" {
         // Localhost bridge for the browser extension (cookies/token pairing).
         std::process::exit(bridge::run(&args[2..]));
+    } else if args.len() >= 2 && args[1] == "tag" {
+        // Tag cleanup for Cover Flow grouping (see music::run_tag).
+        std::process::exit(music::run_tag(&args[2..]));
+    } else if args.len() >= 2 && (args[1] == "wrapper" || args[1] == "wrapper-v2") {
+        // gamdl + wrapper-v2 Docker control: status/start/stop/restart/logs/open.
+        std::process::exit(wrapper::run_wrapper(&args[2..]));
+    } else if args.len() >= 2 && (args[1] == "settings" || args[1] == "config") {
+        // Tabbed provider settings page (Apple Music / YouTube / General).
+        std::process::exit(settings::run_cli(&args[2..]));
     } else if args.len() >= 2 && args[1] == "doctor" {
         std::process::exit(music::run_doctor());
     } else if args.len() >= 2 && args[1] == "push" {
         // push-music.sh port: copy a folder of audio to the phone over adb.
         std::process::exit(music::run_push(&args[2..]));
     } else if args.len() > 1 {
-        eprintln!("usage: bulker-rs [check <url> | songs | music [URL ...] | queue <add|list|run|remove|clear> | push [DIR] | bridge [--port N] | doctor | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
+        eprintln!("Bulker - terminal music downloader (Apple Music via gamdl, YouTube via yt-dlp, adb push)\nDocs: https://labalal.github.io/bulker-website/\nusage: bulker [check <url> | songs | music [URL ...] | queue <add|list|run|remove|clear> | push [DIR] | tag [options] | bridge [--port N] | wrapper [status|start|stop|restart|toggle|logs|open|url] | settings [--tab apple|youtube|general|show] | doctor | queue-from-file <file.txt> | archive-tui]  (no args = TUI menu)");
         std::process::exit(2);
     }
 
@@ -481,8 +493,13 @@ async fn cli_tui_menu() {
         println!("  3) List downloaded songs library");
         println!("  4) Browser bridge (extension pairing on 127.0.0.1:37645)");
         println!("  5) Doctor (check every part of the setup)");
+        println!(
+            "  6) gamdl + wrapper-v2 Docker — {}",
+            wrapper::status_line()
+        );
+        println!("  7) Settings (tabbed: Apple Music / YouTube / General)");
         println!("  0) Quit");
-        match music::read_line("Choose 0-5: ").as_deref() {
+        match music::read_line("Choose 0-7: ").as_deref() {
             None | Some("0") | Some("q") => return,
             Some("1") => {
                 music::run_music(&[]);
@@ -497,7 +514,13 @@ async fn cli_tui_menu() {
             Some("5") => {
                 music::run_doctor();
             }
-            Some(other) => println!("  '{other}' is not 0-5, try again."),
+            Some("6") => {
+                wrapper::run_wrapper_menu();
+            }
+            Some("7") => {
+                settings::run_cli(&[]);
+            }
+            Some(other) => println!("  '{other}' is not 0-7, try again."),
         }
     }
 }

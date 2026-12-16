@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/instal
 Then run the health check — it tells you exactly what is missing and how to fix it:
 
 ```bash
-bulker-rs doctor
+bulker doctor
 ```
 
 ## 2. Login to YouTube Music (pick ONE way)
@@ -25,7 +25,7 @@ bulker-rs doctor
 
 1. Load the extension from `extensions/browser/` (Chromium: `chrome://extensions` → Developer mode → Load unpacked; Firefox: `about:debugging` → Load Temporary Add-on).
 2. Sign in to YouTube Music in that browser.
-3. In a terminal run: `bulker-rs bridge`
+3. In a terminal run: `bulker bridge`
 4. Click **🍪 Send YouTube cookies** in the extension popup. Done — Bulker manages `cookies.txt` for you.
 
 **Way B — borrow your browser profile (no extension):**
@@ -40,7 +40,7 @@ bgutil PO-token provider and set `YTDLP_PLUGIN_DIR` (see README).
 Verify YouTube Premium quality (256 kbps Opus, itag 774):
 
 ```bash
-bulker-rs check "https://music.youtube.com/watch?v=VIDEO_ID"
+bulker check "https://music.youtube.com/watch?v=VIDEO_ID"
 # → [PREMIUM OK] means best quality is available
 ```
 
@@ -73,24 +73,24 @@ Tips learned the hard way (2026-12-14): if login fails with
 `unhandled_dialog`, first complete a normal sign-in (including its
 2FA code) at music.apple.com in your browser, then retry the wrapper
 login. Never type your password or code into chats/logs — only your
-own terminal. `bulker-rs doctor` shows `[PASS] wrapper-v2` when ready.
+own terminal. `bulker doctor` shows `[PASS] wrapper-v2` when ready.
 
 ## 4. Download in highest quality
 
 ```bash
 # YouTube Music / any URL — lossless-ish FLAc or best Opus:
-bulker-rs music "https://music.youtube.com/watch?v=…" --format flac     # CD quality, large
-bulker-rs music "https://music.youtube.com/watch?v=…" --format opus     # 256k Premium, small (best default)
-bulker-rs music "https://music.youtube.com/watch?v=…" --format opus --aria2c   # faster single downloads
+bulker music "https://music.youtube.com/watch?v=…" --format flac     # CD quality, large
+bulker music "https://music.youtube.com/watch?v=…" --format opus     # 256k Premium, small (best default)
+bulker music "https://music.youtube.com/watch?v=…" --format opus --aria2c   # faster single downloads
 
 # Apple Music album/song/playlist:
-bulker-rs music "https://music.apple.com/…" --apple-codec aac           # 256 kbps, no wrapper needed
-bulker-rs music "https://music.apple.com/…" --apple-codec alac-hires    # best lossless tier (wrapper needed)
-bulker-rs music "https://music.apple.com/…" --apple-priority alac,aac   # lossless when licensed, AAC fallback
-bulker-rs music "https://music.apple.com/…" --apple-codec alac --to-flac # ALAC download, auto-transcoded to FLAC afterwards
+bulker music "https://music.apple.com/…" --apple-codec aac           # 256 kbps, no wrapper needed
+bulker music "https://music.apple.com/…" --apple-codec alac-hires    # best lossless tier (wrapper needed)
+bulker music "https://music.apple.com/…" --apple-priority alac,aac   # lossless when licensed, AAC fallback
+bulker music "https://music.apple.com/…" --apple-codec alac --to-flac # ALAC download, auto-transcoded to FLAC afterwards
 
 # No URLs = interactive loop: paste lines → Enter to finish → one push prompt
-bulker-rs music
+bulker music
 ```
 
 Albums and playlists work with a single paste (34-track albums included).
@@ -99,11 +99,11 @@ Add `--no-push` to skip the phone prompt.
 **Queue for later (persistent & resumable):** collect links now, download when ready — even across terminal closes/reboots:
 
 ```bash
-bulker-rs queue add "https://music.youtube.com/watch?v=…" "https://music.apple.com/…"
-bulker-rs queue add --file links.txt        # one URL per line, # comments allowed
-bulker-rs queue list                        # numbered pending items
-bulker-rs queue run --format opus           # downloads in order; each finished item is removed instantly
-bulker-rs queue remove 2                    # drop item #2 · queue clear empties all
+bulker queue add "https://music.youtube.com/watch?v=…" "https://music.apple.com/…"
+bulker queue add --file links.txt        # one URL per line, # comments allowed
+bulker queue list                        # numbered pending items
+bulker queue run --format opus           # downloads in order; each finished item is removed instantly
+bulker queue remove 2                    # drop item #2 · queue clear empties all
 ```
 
 Queue lives in `queue.jsonl` next to `queue.db` (human-editable). If a run is interrupted, finished songs stay finished and the rest stay queued — just run `queue run` again. Duplicate/invalid lines are skipped when adding.
@@ -137,24 +137,24 @@ MusicDownloads/
 Push a folder (or just the new session files) to your phone:
 
 ```bash
-bulker-rs push --dry-run   # preview
-bulker-rs push             # folder + device pickers, SD-card support
+bulker push --dry-run   # preview
+bulker push             # folder + device pickers, SD-card support
 ```
 
 ## 6. Quick troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
-| `doctor` FAIL line | Follow its printed hint exactly; re-run `bulker-rs doctor` |
+| `doctor` FAIL line | Follow its printed hint exactly; re-run `bulker doctor` |
 | YouTube `check` says NOT PREMIUM | Re-send cookies (bridge) or fix `YT_COOKIES_FROM_BROWSER`; confirm Premium account |
 | ALAC: `DrmLicenseError` | You used token auth — via Bulker this is automatic now (`--auth-mode wrapper` is forced for ALAC); direct gamdl needs `--auth-mode wrapper` |
 | ALAC login: `unhandled_dialog` | Browser-sign-in (with 2FA) first, then retry wrapper login (§3) |
 | Wrapper down | AAC still works; start it with `docker compose up -d` in `~/wrapper-v2` for ALAC. Never `docker compose down -v` (deletes your saved login) |
-| No phone found | Connect/unlock phone, USB debugging on; `bulker-rs push --dry-run` needs no phone |
+| No phone found | Connect/unlock phone, USB debugging on; `bulker push --dry-run` needs no phone |
 
 ## 7. Maintainer shipping checklist (safety)
 
-Ship **only**: the `bulker-rs` binary, `install.sh`, packaging files,
+Ship **only**: the `bulker` binary, `install.sh`, packaging files,
 browser extension, and docs (this repo). Releases are built by CI on
 `v*` tags (Linux x86_64 + macOS arm64, checksums, prerelease flags).
 
@@ -165,13 +165,13 @@ browser extension, and docs (this repo). Releases are built by CI on
 - `~/.gamdl/config.yml` (holds tokens), `cookies.txt`, `.env` secrets, wrapper logs with session data.
 - Test downloads containing account details in gamdl tracebacks.
 
-Release smoke test: fresh install → `bulker-rs doctor` → YouTube
+Release smoke test: fresh install → `bulker doctor` → YouTube
 `check` → one AAC + one ALAC download → ffprobe verifies codec/rate
-and embedded picture → `bulker-rs push --dry-run`.
+and embedded picture → `bulker push --dry-run`.
 
 **How one-binary shipping works today:** Bulker itself is a single
 Rust binary (SQLite compiled in, no runtime files). CI on every `v*`
-tag builds `bulker-rs-linux-x86_64` and `bulker-rs-macos-arm64` plus
+tag builds `bulker-linux-x86_64` and `bulker-macos-arm64` plus
 `.sha256` files and attaches them to the GitHub Release. All three
 install paths deliver that same file: `install.sh` (verifies sha256,
 best-effort installs `yt-dlp`/`ffmpeg`/`aria2`/`adb`), the Homebrew

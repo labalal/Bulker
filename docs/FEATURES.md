@@ -11,22 +11,22 @@ removed in `929282b`). Legend: ✅ live · ⚠️ exists but unreachable/partial
 
 | Feature | Command / entry | Notes |
 |---------|-----------------|-------|
-| Interactive download loop (paste URLs → download → one push prompt) | `bulker-rs music` | Shell-script-faithful; EOF-safe for pipes |
-| Batch download from argv | `bulker-rs music <URL…>` | `--format`, `--apple-codec`, `--apple-priority`, `--segments`, `--dir`, `--push/--no-push` |
+| Interactive download loop (paste URLs → download → one push prompt) | `bulker music` | Shell-script-faithful; EOF-safe for pipes |
+| Batch download from argv | `bulker music <URL…>` | `--format`, `--apple-codec`, `--apple-priority`, `--segments`, `--dir`, `--push/--no-push` |
 | Apple Music via gamdl | Apple URLs in `music` | 13 codecs validated (`aac`…`alac-hires`), priority fallback forwarded to gamdl, `--segment-concurrency` mapping. ALAC *routing* exists; ALAC *delivery* needs wrapper-v2 running (APPLE_ALAC.md) |
 | General/YouTube download via yt-dlp | other URLs in `music` | `flac|opus|mp3|m4a`, `--audio-quality 0`, auth via browser cookies → cookies.txt, plus PO-token plugin dir. Optional `--aria2c`: route through aria2c at N parallel connections/file (`ARIA2C_CONNECTIONS`, default 16) with resume; warns + falls back if aria2c is missing |
 | Mixed batches | `music` partition step | Apple and non-Apple URLs in one invocation each go to the right engine |
 | Session file accounting | snapshot diff in `music.rs` | No marker files, no double counting |
-| Push to phone over adb | `bulker-rs push [DIR]` | Folder picker, device picker, internal/SD/custom dest picker, `--sync`, single-batch `mkdir`, `--dry-run` |
-| Setup health check | `bulker-rs doctor` | Exit 1 only on required failures; wrapper endpoint now parsed from config (this branch) |
-| Browser-extension pairing | `bulker-rs bridge` + `extensions/browser/` | Loopback `127.0.0.1:37645`; writes YouTube `cookies.txt` + gamdl token entries |
-| Library catalog listing | `bulker-rs songs` | SQLite `songs` table: count, GiB, per-song kbps/itag/path |
-| Premium quality proof | `bulker-rs check <url>` | Exit 0 iff itag 774 Opus ≥250 kbps available to current auth |
-| No-args TUI menu | `bulker-rs` | 1 download · 2 push · 3 library · 4 bridge · 5 doctor |
-| Archive browser (selection only) | `bulker-rs archive-tui` | Scans archive dir w/ lofty tags, multi-select. Actions are TODO stubs |
-| Plugin browser | `bulker-rs plugin-tui` | Lists TOML plugins from `plugins_example/` layout; manager itself is dead-wired (below) |
-| Persistent resumable queue | `bulker-rs queue add/list/run/remove/clear` | JSONL queue (`queue.jsonl`); per-item persist during `run` so interrupts resume cleanly; `--file` import with dedupe/validation |
-| Queue-from-file (enqueue only, legacy) | `bulker-rs queue-from-file <ids.txt>` | Resolves IDs and inserts `items` rows — nothing downloads them; superseded by `queue` above |
+| Push to phone over adb | `bulker push [DIR]` | Folder picker, device picker, internal/SD/custom dest picker, `--sync`, single-batch `mkdir`, `--dry-run` |
+| Setup health check | `bulker doctor` | Exit 1 only on required failures; wrapper endpoint now parsed from config (this branch) |
+| Browser-extension pairing | `bulker bridge` + `extensions/browser/` | Loopback `127.0.0.1:37645`; writes YouTube `cookies.txt` + gamdl token entries |
+| Library catalog listing | `bulker songs` | SQLite `songs` table: count, GiB, per-song kbps/itag/path |
+| Premium quality proof | `bulker check <url>` | Exit 0 iff itag 774 Opus ≥250 kbps available to current auth |
+| No-args TUI menu | `bulker` | 1 download · 2 push · 3 library · 4 bridge · 5 doctor |
+| Archive browser (selection only) | `bulker archive-tui` | Scans archive dir w/ lofty tags, multi-select. Actions are TODO stubs |
+| Plugin browser | `bulker plugin-tui` | Lists TOML plugins from `plugins_example/` layout; manager itself is dead-wired (below) |
+| Persistent resumable queue | `bulker queue add/list/run/remove/clear` | JSONL queue (`queue.jsonl`); per-item persist during `run` so interrupts resume cleanly; `--file` import with dedupe/validation |
+| Queue-from-file (enqueue only, legacy) | `bulker queue-from-file <ids.txt>` | Resolves IDs and inserts `items` rows — nothing downloads them; superseded by `queue` above |
 | Packaging | `install.sh`, Homebrew/AUR/APKBUILD/deb, tag-triggered release CI | Linux x86_64 + macOS arm64 binaries with checksums |
 
 ## 2. Exists on disk but NOT working (⚠️ decide: wire it or delete it)
@@ -130,7 +130,7 @@ ADR-1 (server removal without engine cleanup):
 - `cargo fmt -- --check` — **fails** (whitespace diffs across files).
 - `gamdl --version` — 4.1.3; `~/.gamdl/config.yml` has token + cookies +
   `wrapper_url` set (values redacted, never committed).
-- `bulker-rs doctor` (pre-fix binary) — exit 1: `aria2c` required-fail
+- `bulker doctor` (pre-fix binary) — exit 1: `aria2c` required-fail
   (wrong: unused by live paths), wrapper WARN (configured but nothing
   listening), YouTube-auth WARN, no adb device. Post-fix: aria2c is a
   warning and the wrapper probe uses the configured host/port.
@@ -147,7 +147,7 @@ ADR-1 (server removal without engine cleanup):
   mise cannot provide aria2c (not in its registry; upstream ships no
   prebuilt Linux binary), so 1.37.0 was built from source into
   `~/.local/bin` (one-line nettle ≥3.10 `digest()` patch). Smoke test:
-  Big Buck Bunny via `bulker-rs music --aria2c` downloaded 29 MiB at
+  Big Buck Bunny via `bulker music --aria2c` downloaded 29 MiB at
   CN:16 and extracted to `.opus`; `doctor` reports aria2c `[PASS]`.
   System alternative: `sudo pacman -S aria2`. The binary itself is
   deliberately not vendored into this repo.

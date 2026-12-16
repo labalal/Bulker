@@ -19,7 +19,7 @@ async function post(path, payload) {
       body: JSON.stringify(payload),
     });
   } catch {
-    throw new Error(`bridge unreachable at ${BRIDGE} — start it with: bulker-rs bridge`);
+    throw new Error(`bridge unreachable at ${BRIDGE} — start it with: bulker bridge`);
   }
   const j = await resp.json().catch(() => ({}));
   if (!j.ok) throw new Error(`[${j.part || path}] ${j.error || resp.statusText}`);
@@ -59,8 +59,8 @@ async function copyCommand() {
   const url = tab?.url || "";
   if (!/^https:\/\//.test(url)) throw new Error("open an Apple Music / YouTube Music page first");
   const cmd = /(^|\.)apple\.com/.test(new URL(url).hostname)
-    ? `bulker-rs music "${url}" --apple-codec aac --no-push`
-    : `bulker-rs music "${url}" --format opus --no-push`;
+    ? `bulker music "${url}" --apple-codec aac --no-push`
+    : `bulker music "${url}" --format opus --no-push`;
   await navigator.clipboard.writeText(cmd);
   status(`✅ Copied — paste in terminal:\n${cmd}`);
 }

@@ -219,12 +219,58 @@ pub fn auth_args_for(
 
 pub fn auth_args() -> Vec<String> {
     match config::try_config() {
+        // Live env wins over the init-time snapshot so `bulker settings`
+        // changes apply to downloads later in the same session.
         Some(cfg) => auth_args_for(
-            cfg.youtube_cookies_from_browser.as_deref(),
+            config::env_setting("YT_COOKIES_FROM_BROWSER")
+                .as_deref()
+                .or(cfg.youtube_cookies_from_browser.as_deref()),
             &cfg.cookies_file,
-            cfg.ytdlp_plugin_dir.as_deref(),
+            config::env_setting("YTDLP_PLUGIN_DIR")
+                .as_deref()
+                .or(cfg.ytdlp_plugin_dir.as_deref()),
         ),
         None => Vec::new(),
+    }
+}
+
+/// YouTube quality modes (`YOUTUBE_QUALITY`, set from `bulker settings`):
+/// - `premium-only`: only Premium's 256kbps Opus (itag 774); fail otherwise
+/// - `premium-preferred` (default): 774, then best native Opus, then best
+/// - `best`: yt-dlp's own best-audio default
+pub const YOUTUBE_QUALITY_MODES: [&str; 3] = ["premium-only", "premium-preferred", "best"];
+
+pub fn youtube_quality_mode() -> String {
+    let raw = config::env_setting("YOUTUBE_QUALITY")
+        .or_else(|| config::try_config().map(|c| c.youtube_quality.clone()))
+        .unwrap_or_else(|| "premium-preferred".to_string());
+    let m = raw.trim().to_lowercase();
+    if YOUTUBE_QUALITY_MODES.contains(&m.as_str()) {
+        m
+    } else {
+        "premium-preferred".to_string()
+    }
+}
+
+/// yt-dlp `-f` selector for a quality mode. `best` maps to plain
+/// `bestaudio/best` here; callers that want yt-dlp's untouched default
+/// should use `format_selector_args` instead.
+pub fn format_selector(mode: &str) -> &'static str {
+    match mode {
+        "premium-only" => "bestaudio[format_id=774]",
+        "best" => "bestaudio/best",
+        _ => "bestaudio[format_id=774]/bestaudio[acodec^=opus]/bestaudio/best",
+    }
+}
+
+/// `-f <selector>` args for the `music` command's yt-dlp invocation:
+/// empty for `best` (preserve yt-dlp's default behaviour).
+pub fn format_selector_args() -> Vec<String> {
+    let mode = youtube_quality_mode();
+    if mode == "best" {
+        Vec::new()
+    } else {
+        vec!["-f".to_string(), format_selector(&mode).to_string()]
     }
 }
 
@@ -581,6 +627,15 @@ pub async fn download_once(
 ) -> Result<DownloadMeta, String> {
     // 1. Cheap metadata lookup for tagging + the quality receipt.
     let meta_pass = fetch_metadata(&params.url).await;
+    if youtube_quality_mode() == "premium-only" && !meta_pass.premium_opus_available {
+        return Err(format!(
+            "{}: YOUTUBE_QUALITY=premium-only but no Premium 256kbps Opus (itag 774) \
+             is offered for this track (best in catalog: {:.0} kbps) — refusing to \
+             download a free-tier copy. Change the mode in `bulker settings` (YouTube tab) \
+             or sign in with a Premium account.",
+            meta_pass.title, meta_pass.best_opus_kbps
+        ));
+    }
     if meta_pass.premium_opus_available {
         info!("Premium 256kbps Opus available for: {}", meta_pass.title);
     } else {
@@ -615,7 +670,7 @@ pub async fn download_once(
         // current cookie session. The final fallback keeps unusual videos
         // downloadable without pretending a lower-quality source is 256kbps.
         "--format".to_string(),
-        "bestaudio[format_id=774]/bestaudio[acodec^=opus]/bestaudio/best".to_string(),
+        format_selector(&youtube_quality_mode()).to_string(),
         "--write-thumbnail".to_string(),
         "--convert-thumbnails".to_string(),
         "jpg".to_string(),
@@ -777,7 +832,7 @@ pub fn locate_outputs(video_id: &str) -> Option<(PathBuf, Option<PathBuf>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::auth_args_for;
+    use super::{auth_args_for, format_selector};
 
     #[test]
     fn auth_prefers_browser_then_cookies_file() {
@@ -789,5 +844,17 @@ mod tests {
         // No browser and no cookies file on disk: no auth args.
         assert!(auth_args_for(None, "/nonexistent/cookies.txt", None).is_empty());
         assert!(auth_args_for(Some(""), "/nonexistent/cookies.txt", Some("")).is_empty());
+    }
+
+    #[test]
+    fn quality_mode_selectors() {
+        assert_eq!(format_selector("premium-only"), "bestaudio[format_id=774]");
+        assert_eq!(format_selector("best"), "bestaudio/best");
+        assert!(format_selector("premium-preferred").starts_with("bestaudio[format_id=774]/"));
+        // Unknown modes fall back to premium-preferred, never to silent best.
+        assert_eq!(
+            format_selector("nonsense"),
+            format_selector("premium-preferred")
+        );
     }
 }

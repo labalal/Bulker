@@ -229,7 +229,7 @@ pub fn run(args: &[String]) -> i32 {
                 }
             },
             "-h" | "--help" => {
-                println!("usage: bulker-rs bridge [--port {DEFAULT_PORT}]  (127.0.0.1 only; Ctrl+C to stop)");
+                println!("usage: bulker bridge [--port {DEFAULT_PORT}]  (127.0.0.1 only; Ctrl+C to stop)");
                 return 0;
             }
             other => {

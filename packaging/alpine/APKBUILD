@@ -2,11 +2,11 @@
 # Build locally (Alpine machine or container):
 #   apk add abuild cargo rustup  (or: docker run alpine sh -c 'apk add abuild build-base cargo && ...')
 #   abuild-keygen -a -i          (create signing key, uncomment PACKAGER below)
-#   abuild -r                    (produces bulker-rs-<ver>.apk in ~/packages)
+#   abuild -r                    (produces bulker-<ver>.apk in ~/packages)
 # Publishing to the official Alpine repo requires a merge request to
 # gitlab.alpinelinux.org/alpine/aports (reviewed by maintainers) — this file
 # is the ready-to-submit aports entry.
-pkgname=bulker-rs
+pkgname=bulker
 pkgver=1.2.0beta4
 pkgrel=0
 pkgdesc="Terminal music downloader: Apple Music via gamdl, YouTube via yt-dlp, adb push"
@@ -23,7 +23,7 @@ build() {
 }
 
 package() {
-	install -Dm755 rust/target/release/bulker-rs "$pkgdir/usr/bin/bulker-rs"
+	install -Dm755 rust/target/release/bulker "$pkgdir/usr/bin/bulker"
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
 

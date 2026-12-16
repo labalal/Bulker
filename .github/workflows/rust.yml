@@ -34,19 +34,19 @@ jobs:
 
       - name: Stage asset + checksum
         run: |
-          cp rust/target/release/bulker-rs "bulker-rs-${{ matrix.platform }}"
+          cp rust/target/release/bulker "bulker-${{ matrix.platform }}"
           if command -v sha256sum >/dev/null; then
-            sha256sum "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+            sha256sum "bulker-${{ matrix.platform }}" > "bulker-${{ matrix.platform }}.sha256"
           else
-            shasum -a 256 "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+            shasum -a 256 "bulker-${{ matrix.platform }}" > "bulker-${{ matrix.platform }}.sha256"
           fi
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            bulker-rs-${{ matrix.platform }}
-            bulker-rs-${{ matrix.platform }}.sha256
+            bulker-${{ matrix.platform }}
+            bulker-${{ matrix.platform }}.sha256
             install.sh
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

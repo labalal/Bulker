@@ -53,7 +53,12 @@ if [ "$OS_SLUG" = "macos" ] && [ "$ARCH" != "arm64" ]; then
   echo "error: no prebuilt macOS Intel binary for $VERSION; build from source (cargo build --release)" >&2
   exit 1
 fi
-ASSET="bulker-rs-$OS_SLUG-$ARCH"
+# Release assets were named bulker-rs-* up to v1.0.0; renamed to bulker-* after.
+case "$VERSION" in
+  v1.0.0|v0.*) ASSET_PREFIX="bulker-rs" ;;
+  *) ASSET_PREFIX="bulker" ;;
+esac
+ASSET="$ASSET_PREFIX-$OS_SLUG-$ARCH"
 URL="https://github.com/$REPO/releases/download/$VERSION/$ASSET"
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -67,7 +72,7 @@ fetch() { # fetch URL DEST
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "Downloading $ASSET ($VERSION)…"
-fetch "$URL" "$TMP/bulker-rs"
+fetch "$URL" "$TMP/bulker"
 if fetch "$URL.sha256" "$TMP/$ASSET.sha256" 2>/dev/null; then
   if have sha256sum; then (cd "$TMP" && sha256sum -c "$ASSET.sha256" >/dev/null)
   elif have shasum; then (cd "$TMP" && shasum -a 256 -c "$ASSET.sha256" >/dev/null)
@@ -77,8 +82,8 @@ else
   echo "warning: no checksum file for $VERSION, skipping verification" >&2
 fi
 mkdir -p "$PREFIX/bin"
-$SUDO install -m 0755 "$TMP/bulker-rs" "$PREFIX/bin/bulker-rs"
-echo "Installed: $PREFIX/bin/bulker-rs"
+$SUDO install -m 0755 "$TMP/bulker" "$PREFIX/bin/bulker"
+echo "Installed: $PREFIX/bin/bulker"
 case ":$PATH:" in
   *":$PREFIX/bin:"*) ;;
   *) echo "note: $PREFIX/bin is not on your PATH. Add it, e.g.: export PATH=\"$PREFIX/bin:\$PATH\"" ;;
@@ -138,10 +143,10 @@ if [ "$DEPS" = 1 ]; then
 fi
 
 echo ""
-echo "Post-install check (bulker-rs doctor):"
-"$PREFIX/bin/bulker-rs" doctor || true
+echo "Post-install check (bulker doctor):"
+"$PREFIX/bin/bulker" doctor || true
 echo ""
-echo "Done. Run: bulker-rs            # TUI menu"
-echo "           bulker-rs music      # download loop (Apple via gamdl, rest via yt-dlp)"
-echo "           bulker-rs push       # send music to your phone over adb"
+echo "Done. Run: bulker            # TUI menu"
+echo "           bulker music      # download loop (Apple via gamdl, rest via yt-dlp)"
+echo "           bulker push       # send music to your phone over adb"
 [ "$WITH_GAMDL" = 0 ] && echo "Apple Music later? re-run with --with-gamdl, then: gamdl auth"

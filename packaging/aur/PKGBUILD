@@ -36,6 +36,6 @@ build() {
 
 package() {
   cd "$srcdir/Bulker-$pkgver"
-  install -Dm755 rust/target/release/bulker-rs "$pkgdir/usr/bin/bulker-rs"
+  install -Dm755 rust/target/release/bulker "$pkgdir/usr/bin/bulker"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

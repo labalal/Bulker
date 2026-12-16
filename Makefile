@@ -1,7 +1,7 @@
 # Bulker — clone-and-build install (no CMake: this is a Cargo project;
 # this Makefile is the familiar `make && make install` front-end).
 #
-#   make            # build release binary (rust/target/release/bulker-rs)
+#   make            # build release binary (rust/target/release/bulker)
 #   make install    # install to $(PREFIX)/bin (default ~/.local/bin)
 #   sudo make install PREFIX=/usr/local
 #   make uninstall
@@ -9,13 +9,13 @@
 #
 # Runtime dependencies (yt-dlp, ffmpeg, aria2, adb; gamdl optional for
 # Apple Music) are NOT built here — see docs/USER_GUIDE.md. Run
-# `bulker-rs doctor` afterwards; it names anything missing.
+# `bulker doctor` afterwards; it names anything missing.
 
 CARGO  ?= cargo
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 MANIFEST := rust/Cargo.toml
-BIN := rust/target/release/bulker-rs
+BIN := rust/target/release/bulker
 
 .PHONY: all build install uninstall clean check test
 all: build
@@ -24,11 +24,11 @@ build:
 	$(CARGO) build --release --manifest-path $(MANIFEST)
 
 install: build
-	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/bulker-rs
-	@echo "Installed $(DESTDIR)$(BINDIR)/bulker-rs — run 'bulker-rs doctor' to verify your setup."
+	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/bulker
+	@echo "Installed $(DESTDIR)$(BINDIR)/bulker — run 'bulker doctor' to verify your setup."
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/bulker-rs
+	rm -f $(DESTDIR)$(BINDIR)/bulker
 
 check:
 	$(CARGO) check --manifest-path $(MANIFEST)
