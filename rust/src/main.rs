@@ -8,6 +8,7 @@ mod bridge;
 mod music;
 mod db;
 mod log;
+mod menu_tui;
 mod organizer;
 pub mod page_cache;
 mod perf;
@@ -484,8 +485,51 @@ async fn main() {
     cli_tui_menu().await;
 }
 
-/// Simple numbered TUI menu (no-args mode, replacing the old web server).
+/// No-args menu: dynamic arrow-key TUI on a real terminal, line-based
+/// numbered menu otherwise (pipes/scripts — same items and order).
 async fn cli_tui_menu() {
+    use std::io::IsTerminal;
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        cli_tui_menu_line().await;
+        return;
+    }
+    let mut app = menu_tui::MenuApp::new();
+    loop {
+        let action = match menu_tui::run_once(&mut app) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("menu TUI error: {e}");
+                return;
+            }
+        };
+        match action {
+            menu_tui::MenuAction::Quit | menu_tui::MenuAction::None => return,
+            menu_tui::MenuAction::Download => {
+                music::run_music(&[]);
+            }
+            menu_tui::MenuAction::Push => {
+                music::run_push(&[]);
+            }
+            menu_tui::MenuAction::Songs => cli_songs().await,
+            menu_tui::MenuAction::Bridge => {
+                bridge::run(&[]);
+            }
+            menu_tui::MenuAction::Doctor => {
+                music::run_doctor();
+            }
+            menu_tui::MenuAction::Wrapper => {
+                wrapper::run_wrapper_menu();
+                app.refresh_status();
+            }
+            menu_tui::MenuAction::Settings => {
+                settings::run_cli(&[]);
+            }
+        }
+    }
+}
+
+/// Line-based numbered menu (fallback when there is no terminal).
+async fn cli_tui_menu_line() {
     loop {
         println!("\nBulker");
         println!("  1) Download music (Apple AAC/ALAC via gamdl, other URLs via yt-dlp)");

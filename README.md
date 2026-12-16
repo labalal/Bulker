@@ -531,8 +531,12 @@ Releases are built by GitHub Actions on every `v*` tag (Linux x86_64 + macOS arm
 ## Usage Examples
 
 ### Start the TUI menu
-The web server was removed; with no arguments the binary shows a simple
-numbered TUI menu (download / push with folder picker / library / phone list).
+The web server was removed; with no arguments the binary shows a dynamic
+arrow-key TUI menu (download / push with folder picker / library / bridge /
+doctor / wrapper-v2 Docker / tabbed settings — `↑`/`↓` move, `Enter` opens,
+`1`-`7`/`0` jump straight there, `r` refreshes the wrapper status shown on
+the Docker row, `q` quits). Piped/scripted runs fall back to the same menu
+in line-based numbered form.
 ```bash
 cd rust
 cargo run                # TUI menu
