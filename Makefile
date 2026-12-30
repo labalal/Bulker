@@ -7,9 +7,8 @@
 #   make uninstall
 #   make clean
 #
-# Runtime dependencies (yt-dlp, ffmpeg, aria2, adb; gamdl optional for
-# Apple Music) are NOT built here — see docs/USER_GUIDE.md. Run
-# `bulker-rs doctor` afterwards; it names anything missing.
+# Runtime dependencies (yt-dlp, ffmpeg; aria2, adb, gamdl optional) are not
+# built here — see docs/USER_GUIDE.md. Run `bulker-rs doctor` afterwards.
 
 CARGO  ?= cargo
 PREFIX ?= $(HOME)/.local

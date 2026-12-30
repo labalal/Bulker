@@ -1,13 +1,3 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
 # secrets / personal data -- never share these
 cookies.txt
 .env
@@ -22,6 +12,8 @@ cookies.txt
 
 # runtime state -- regenerated on first run
 archive.txt
+queue.txt
+queue.txt.tmp
 queue_store.json
 library.json
 queue.db
@@ -31,15 +23,7 @@ temp_workspace/
 Songs_archive/
 downloads/
 
-# tooling
-.venv/
-__pycache__/
-*.pyc
-.mypy_cache/
-.ruff_cache/
-pranav_has.jpeg
-
-# Rust build + local db
+# Rust build + local data
 target/
 queue.db
 queue.db-*
@@ -48,7 +32,7 @@ queue.db-*
 opencode.jsonc
 video_ids.txt
 
-# Apple Music package / wrapper session -- never commit (see docs/APPLE_ALAC.md)
+# Apple Music package / wrapper session -- never commit
 *.apk
 *.apkm
 *.xapk

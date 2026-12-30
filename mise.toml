@@ -1,18 +1,14 @@
 [tools]
-bun = "latest"
 rust = "stable"
 rust-analyzer = "latest"
-taplo = "latest"
-node = "lts"
 
 [env]
-YTDLP_JS_RUNTIME = "bun"
 RUSTUP_TOOLCHAIN = "stable"
 CARGO_INCREMENTAL = "0"
 CARGO_NET_RETRY = "3"
 
-[tasks.server]
-description = "Start the Bulker TUI menu"
+[tasks.menu]
+description = "Run the Bulker guided menu / setup"
 run = "cargo run --manifest-path rust/Cargo.toml"
 
 [tasks.build]
@@ -23,13 +19,9 @@ run = "cargo build --manifest-path rust/Cargo.toml --release"
 description = "Type-check the Rust project"
 run = "cargo check --manifest-path rust/Cargo.toml"
 
-[tasks.inspect]
-description = "Check a YouTube Music URL"
-run = "cargo run --manifest-path rust/Cargo.toml -- check"
-
 [tasks.lint]
 description = "Lint the Rust project"
-run = "cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features"
+run = "cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings"
 
 [tasks.test]
 description = "Run Rust tests"
@@ -40,13 +32,5 @@ description = "Format Rust sources"
 run = "cargo fmt --manifest-path rust/Cargo.toml"
 
 [tasks.quality]
-description = "Format, type-check, lint, and test Rust"
-depends = ["fmt", "check", "lint", "test"]
-
-[tasks.lsp-install]
-description = "Install all LSP servers"
-run = "mise install && npm i -g vscode-langservers-extracted vscode-css-language-server vscode-json-language-server && cargo install sqls 2>/dev/null || true"
-
-[tasks.sql-init]
-description = "Initialize SQL database"
-run = "sqlite3 queue.db < rust/schema.sql 2>/dev/null || true"
+description = "Format, lint, and test Rust"
+depends = ["fmt", "lint", "test"]
