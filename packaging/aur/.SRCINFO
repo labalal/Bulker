@@ -1,6 +1,6 @@
 pkgbase = bulker
-	pkgdesc = Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push
-	pkgver = 1.0.0
+	pkgdesc = Cross-platform music downloader wrapper: yt-dlp, gamdl + wrapper-v2, FLAC, adb push
+	pkgver = 1.3.0
 	pkgrel = 1
 	url = https://github.com/labalal/Bulker
 	arch = x86_64
@@ -8,12 +8,11 @@ pkgbase = bulker
 	license = MIT
 	makedepends = cargo
 	depends = ffmpeg
-	depends = aria2
 	depends = yt-dlp
-	depends = android-tools
-	optdepends = gamdl: Apple Music downloads (install via uv tool install "gamdl[widevine]")
-	optdepends = bun: faster YouTube extraction in yt-dlp
-	source = bulker-1.0.0.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/v1.0.0.tar.gz
-	sha256sums = cd9b126dff1d019eb2bd240b0c217ae5a4b2d8befd2e3c0cf43e5f1c19cdc89c
+	optdepends = aria2: faster multi-connection downloads
+	optdepends = gamdl: Apple Music downloads (install via uv/pipx, external tool)
+	optdepends = android-tools: push music to an Android phone
+	source = bulker-1.3.0.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/v1.3.0.tar.gz
+	sha256sums = SKIP
 
 pkgname = bulker

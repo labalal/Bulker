@@ -1,195 +1,209 @@
-# Bulker — user guide: login once, download in best quality
-
-For end users. Maintainer shipping checklist is at the bottom.
-Technical details: `SYSTEM_DESIGN.md` (how it works),
-`APPLE_ALAC.md` (Apple lossless/wrapper), `FEATURES.md` (audit).
+# User guide
 
 ## 1. Install
 
-```bash
-# Linux/macOS user install (adds yt-dlp, ffmpeg, aria2, adb; gamdl optional):
-curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/v1.2.0-beta.5/install.sh | sh -- --with-gamdl
+**Linux/macOS**
 
-# or Homebrew:  brew tap labalal/bulker && brew install bulker
+```sh
+curl -fsSL https://raw.githubusercontent.com/labalal/Bulker/main/install.sh | sh
 ```
 
-Then run the health check — it tells you exactly what is missing and how to fix it:
+**Windows** (PowerShell)
 
-```bash
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+winget install yt-dlp.yt-dlp Gyan.FFmpeg
+```
+
+**Nix / NixOS**
+
+```sh
+nix build .#default
+./result/bin/bulker-rs setup
+```
+
+**Required tools:** `yt-dlp`, `ffmpeg` (includes `ffprobe`).
+**Optional:** `aria2` (faster downloads), Docker + wrapper-v2 (Apple
+lossless), `adb` (phone push), `gamdl` (Apple Music, external tool).
+
+Check:
+
+```sh
 bulker-rs doctor
 ```
 
-## 2. Login to YouTube Music (pick ONE way)
+## 2. Guided setup
 
-**Way A — browser extension (easiest, recommended):**
-
-1. Load the extension from `extensions/browser/` (Chromium: `chrome://extensions` → Developer mode → Load unpacked; Firefox: `about:debugging` → Load Temporary Add-on).
-2. Sign in to YouTube Music in that browser.
-3. In a terminal run: `bulker-rs bridge`
-4. Click **🍪 Send YouTube cookies** in the extension popup. Done — Bulker manages `cookies.txt` for you.
-
-**Way B — borrow your browser profile (no extension):**
-
-```bash
-export YT_COOKIES_FROM_BROWSER=firefox   # or chrome/brave/edge…, must be signed in there
+```sh
+bulker-rs setup
 ```
 
-**Way C — advanced:** export a Netscape `cookies.txt`, or install the
-bgutil PO-token provider and set `YTDLP_PLUGIN_DIR` (see README).
+### YouTube Music
 
-Verify YouTube Premium quality (256 kbps Opus, itag 774):
+1. Sign in to <https://music.youtube.com> in Firefox, Chrome, Edge, Brave,
+   Chromium, Vivaldi, Opera, or Safari.
+2. Choose that browser in setup.
+3. yt-dlp reads cookies from that browser directly. Bulker never writes or
+   prints your cookies.
+4. Test with `bulker-rs doctor --online`.
 
-```bash
-bulker-rs check "https://music.youtube.com/watch?v=VIDEO_ID"
-# → [PREMIUM OK] means best quality is available
+Default YouTube format is `opus` (best quality and small). `flac` is only a
+container choice for the source audio; it does not make YouTube lossless.
+
+### Apple Music lossless walkthrough
+
+Apple AAC works with a normal gamdl login. Apple **ALAC Lossless** and **Hi-Res
+Lossless** need wrapper-v2.
+
+1. Install Docker Desktop (Windows/macOS) or Docker + compose (Linux).
+2. Get the wrapper-v2 project and its Docker compose file. Point Bulker to it:
+
+   ```sh
+   bulker-rs config set wrapper_dir "/path/to/wrapper-v2"
+   ```
+
+3. Keep the wrapper on loopback (`http://127.0.0.1:8080`). Its API has no auth.
+4. Start the wrapper:
+
+   ```sh
+   bulker-rs wrapper start
+   bulker-rs wrapper status
+   ```
+
+5. Install gamdl once (external tool):
+
+   ```sh
+   uv tool install 'gamdl[widevine]'
+   # or: pipx install 'gamdl[widevine]'
+   ```
+
+6. Sign in through the wrapper:
+
+   ```sh
+   gamdl auth
+   ```
+
+   Choose wrapper auth and finish Apple ID + 2FA.
+7. Confirm the session is `logged_in`:
+
+   ```sh
+   bulker-rs wrapper status
+   ```
+
+8. Choose quality in setup: `alac-hires` (Hi-Res Lossless, up to 24-bit/192
+   kHz), `alac-lossless`, `alac`, `aac`, or `atmos`.
+
+Do not run `docker compose down -v`. The volume holds your Apple session.
+
+## 3. Download
+
+```sh
+# YouTube Music / YouTube — best available audio
+bulker-rs music "https://music.youtube.com/watch?v=..."
+
+# Apple Music — Hi-Res Lossless (needs wrapper-v2)
+bulker-rs music "https://music.apple.com/..." --apple-codec alac-hires
+
+# Best tier available per track
+bulker-rs music "https://music.apple.com/..." \
+  --apple-priority alac-hires,alac-lossless,alac,aac
+
+# Optional lossless .m4a -> FLAC for players without ALAC
+bulker-rs music "https://music.apple.com/..." --apple-codec alac-hires --to-flac
+
+# Faster downloads with aria2c (16 balanced connections by default)
+bulker-rs music URL --aria2c
 ```
 
-## 3. Login to Apple Music
+No URL starts the paste loop. Files go to:
 
-**AAC (256 kbps) — simple:**
+- `~/MusicDownloads/apple/...` for Apple
+- `~/MusicDownloads/<uploader>/...` for YouTube and other yt-dlp sites
 
-```bash
-uv tool install "gamdl[widevine]"   # if gamdl is not installed yet
-gamdl auth                          # sign in with your Apple ID in the browser flow
+Change the folder with `--dir DIR` or `config set download_dir DIR`.
+
+## 4. Queue and network loss
+
+```sh
+bulker-rs queue add URL1 URL2
+bulker-rs queue list
+bulker-rs queue run
+bulker-rs queue remove 2
+bulker-rs queue clear
 ```
 
-AAC downloads now work.
+If the network stops, `queue run` pauses for `queue_pause_secs` (default 30)
+and retries up to `queue_attempts` (default 3). Unfinished items stay in
+`queue.txt`; run `bulker-rs queue run` later to resume.
 
-**ALAC lossless (optional, advanced):** lossless licences require the
-wrapper-v2 service (local Docker) plus one exact Apple Music build
-file (3.6.0-beta build 1109, obtained from your own device/archive —
-see `APPLE_ALAC.md` for the full, honest sourcing story and runbook).
-After the wrapper is running you log in **on your own machine only**:
+## 5. Lossless conversion
 
-```bash
-curl -X POST http://127.0.0.1:8080/session/login -H 'Content-Type: application/json' \
-  -d '{"username":"YOUR_APPLE_ID_EMAIL","password":"YOUR_PASSWORD"}'
-# Apple texts a 6-digit code to your trusted number → submit it:
-curl -X POST http://127.0.0.1:8080/session/challenge -H 'Content-Type: application/json' \
-  -d '{"challenge_id":"1","code":"123456"}'
+```sh
+bulker-rs convert song.m4a           # keeps original
+bulker-rs convert --replace song.m4a # removes original after success
 ```
 
-Tips learned the hard way (2026-12-14): if login fails with
-`unhandled_dialog`, first complete a normal sign-in (including its
-2FA code) at music.apple.com in your browser, then retry the wrapper
-login. Never type your password or code into chats/logs — only your
-own terminal. `bulker-rs doctor` shows `[PASS] wrapper-v2` when ready.
+`convert` only accepts lossless codecs (`alac`, `flac`, PCM, `truehd`/MLP,
+WavPack). It refuses MP3/AAC/Opus. See [AUDIO_QUALITY.md](AUDIO_QUALITY.md).
 
-## 4. Download in highest quality
+## 6. Phone push (optional)
 
-```bash
-# YouTube Music / any URL — lossless-ish FLAc or best Opus:
-bulker-rs music "https://music.youtube.com/watch?v=…" --format flac     # CD quality, large
-bulker-rs music "https://music.youtube.com/watch?v=…" --format opus     # 256k Premium, small (best default)
-bulker-rs music "https://music.youtube.com/watch?v=…" --format opus --aria2c   # faster single downloads
-
-# Apple Music album/song/playlist:
-bulker-rs music "https://music.apple.com/…" --apple-codec aac           # 256 kbps, no wrapper needed
-bulker-rs music "https://music.apple.com/…" --apple-codec alac-hires    # best lossless tier (wrapper needed)
-bulker-rs music "https://music.apple.com/…" --apple-priority alac,aac   # lossless when licensed, AAC fallback
-bulker-rs music "https://music.apple.com/…" --apple-codec alac --to-flac # ALAC download, auto-transcoded to FLAC afterwards
-
-# No URLs = interactive loop: paste lines → Enter to finish → one push prompt
-bulker-rs music
+```sh
+bulker-rs push --dry-run
+bulker-rs push
+bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
 ```
 
-Albums and playlists work with a single paste (34-track albums included).
-Add `--no-push` to skip the phone prompt.
+## 7. Config reference
 
-**Queue for later (persistent & resumable):** collect links now, download when ready — even across terminal closes/reboots:
-
-```bash
-bulker-rs queue add "https://music.youtube.com/watch?v=…" "https://music.apple.com/…"
-bulker-rs queue add --file links.txt        # one URL per line, # comments allowed
-bulker-rs queue list                        # numbered pending items
-bulker-rs queue run --format opus           # downloads in order; each finished item is removed instantly
-bulker-rs queue remove 2                    # drop item #2 · queue clear empties all
+```sh
+bulker-rs config show
+bulker-rs config path
+bulker-rs config set KEY VALUE
 ```
 
-Queue lives in `queue.jsonl` next to `queue.db` (human-editable). If a run is interrupted, finished songs stay finished and the rest stay queued — just run `queue run` again. Duplicate/invalid lines are skipped when adding.
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `browser` | empty | yt-dlp browser name, e.g. `firefox`, `chrome:Default` |
+| `youtube_format` | `opus` | `opus`, `flac`, `mp3`, `m4a` |
+| `youtube_cookies_file` | empty | fallback cookies.txt path |
+| `ytdlp_plugin_dir` | empty | optional yt-dlp plugin directory |
+| `apple_codec` | `aac` | `aac`, `alac`, `alac-lossless`, `alac-hires`, `atmos`, ... |
+| `apple_priority` | empty | fallback list, e.g. `alac-hires,alac,aac` |
+| `apple_to_flac` | `false` | transcode new lossless Apple `.m4a` to FLAC |
+| `wrapper_url` | `http://127.0.0.1:8080` | wrapper-v2 endpoint (keep loopback) |
+| `wrapper_dir` | auto-discover | folder with wrapper-v2 compose file |
+| `download_dir` | `~/MusicDownloads` | output folder |
+| `use_aria2c` | `false` | route yt-dlp through aria2c when installed |
+| `aria2c_connections` | `16` | aria2c connections (1-32) |
+| `rate_limit_kib` | `0` | cap KiB/s; 0 = no cap |
+| `sleep_requests` | `1.0` | seconds between yt-dlp requests |
+| `sleep_interval` | `2.0` | seconds between playlist items |
+| `retries` | `10` | yt-dlp retries per download |
+| `retry_sleep` | `5` | seconds between retries |
+| `request_delay_ms` | `1500` | pause between queued items |
+| `queue_attempts` | `3` | queue retries before stopping |
+| `queue_pause_secs` | `30` | wait before each queue retry |
+| `adb_device` | auto | Android serial for push |
+| `phone_music_dir` | `/storage/emulated/0/Music` | phone target folder |
 
-## 5. Where files go — organization & thumbnails
-
-Everything lands in `~/MusicDownloads/` (override with `--dir`):
-
-```text
-MusicDownloads/
-├── apple/
-│   └── <Artist or Compilations>/<Album>/          ← Apple, via gamdl
-│       └── 01 Song Title.m4a                      ← tags + cover art embedded
-└── <Uploader (artist/channel)>/                    ← YouTube/general, via yt-dlp
-    └── Song Title [video-id].mp3                  ← cover embedded for mp3/m4a/flac
-```
-
-- Apple files are tagged and carry cover art (players show artwork immediately).
-- **ClassiPod + ALAC:** ClassiPod's audio engine (just_audio/ExoPlayer
-  without the FFmpeg extension) cannot decode ALAC — playback advances
-  silently. Auxio plays ALAC fine. If you want ClassiPod, download
-  with `--to-flac` (above; also works on `queue run`): Bulker
-  transcodes Apple `.m4a` downloads to FLAC losslessly in place
-  (tags + cover preserved, `.lrc` companions kept), and ClassiPod
-  plays FLAC natively. `--dj-set` tagging runs after transcoding,
-  so the two combine cleanly.
-- YouTube mp3/m4a/flac files get embedded thumbnails too. Opus files
-  don't carry embedded pictures on this path (player may show no art).
-- File names keep the source ID in `[…]` so re-downloads are obvious and deduped.
-
-Push a folder (or just the new session files) to your phone:
-
-```bash
-bulker-rs push --dry-run   # preview
-bulker-rs push             # folder + device pickers, SD-card support
-```
-
-## 6. Quick troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
-| `doctor` FAIL line | Follow its printed hint exactly; re-run `bulker-rs doctor` |
-| YouTube `check` says NOT PREMIUM | Re-send cookies (bridge) or fix `YT_COOKIES_FROM_BROWSER`; confirm Premium account |
-| ALAC: `DrmLicenseError` | You used token auth — via Bulker this is automatic now (`--auth-mode wrapper` is forced for ALAC); direct gamdl needs `--auth-mode wrapper` |
-| ALAC login: `unhandled_dialog` | Browser-sign-in (with 2FA) first, then retry wrapper login (§3) |
-| Wrapper down | AAC still works; start it with `docker compose up -d` in `~/wrapper-v2` for ALAC. Never `docker compose down -v` (deletes your saved login) |
-| No phone found | Connect/unlock phone, USB debugging on; `bulker-rs push --dry-run` needs no phone |
+| `yt-dlp` missing | install yt-dlp and re-run `bulker-rs doctor` |
+| YouTube is low bitrate | sign in to YouTube Music in the chosen browser; run `bulker-rs doctor --online`; use `--format opus` |
+| Browser cookies fail | close the browser or use a profile: `bulker-rs config set browser "chrome:Default"` |
+| Apple ALAC fails with licence error | wrapper-v2 not running or not logged in; `bulker-rs wrapper status`, `gamdl auth` |
+| wrapper `logged_out` | run `gamdl auth`, choose wrapper auth, finish 2FA |
+| Apple lossless still silent in player | player lacks ALAC decoder; `bulker-rs convert --replace file.m4a` |
+| `convert` refuses file | source is lossy; download lossless from Apple instead |
+| Queue stopped | network or auth issue; fix, then `bulker-rs queue run` |
+| aria2c missing | optional; install aria2 or use `--no-aria2c` |
 
-## 7. Maintainer shipping checklist (safety)
+## 9. Safety
 
-Ship **only**: the `bulker-rs` binary, `install.sh`, packaging files,
-browser extension, and docs (this repo). Releases are built by CI on
-`v*` tags (Linux x86_64 + macOS arm64, checksums, prerelease flags).
-
-**Never ship or commit:**
-
-- The Apple Music `.apk`/`.apkm` package — every user supplies their own authorized copy.
-- The built wrapper-v2 Docker image or its session volume — it embeds Apple libraries and your login.
-- `~/.gamdl/config.yml` (holds tokens), `cookies.txt`, `.env` secrets, wrapper logs with session data.
-- Test downloads containing account details in gamdl tracebacks.
-
-Release smoke test: fresh install → `bulker-rs doctor` → YouTube
-`check` → one AAC + one ALAC download → ffprobe verifies codec/rate
-and embedded picture → `bulker-rs push --dry-run`.
-
-**How one-binary shipping works today:** Bulker itself is a single
-Rust binary (SQLite compiled in, no runtime files). CI on every `v*`
-tag builds `bulker-rs-linux-x86_64` and `bulker-rs-macos-arm64` plus
-`.sha256` files and attaches them to the GitHub Release. All three
-install paths deliver that same file: `install.sh` (verifies sha256,
-best-effort installs `yt-dlp`/`ffmpeg`/`aria2`/`adb`), the Homebrew
-tap `labalal/homebrew-bulker` (formula declares the same deps, so
-`brew install bulker` pulls everything), and AUR/Alpine packaging.
-The external engines (yt-dlp, ffmpeg, gamdl, wrapper-v2) stay
-separate tools by design — Bulker routes to them and `doctor`
-verifies each one. For a new release: bump the version in
-`rust/Cargo.toml`, `install.sh`, and the brew formula (url + sha256
-from the new assets, in the tap repo), then push the `v*` tag.
-
-**Security shipped for end users:** the pairing bridge binds
-loopback only *and* rejects requests whose `Host` header isn't
-`127.0.0.1:<port>`/`localhost:<port>` (malicious websites can't POST
-forged cookies/tokens to it while it runs); request bodies are capped
-at 1 MiB; `doctor` warns when `~/.gamdl/config.yml`/`cookies.txt`
-are group/world-readable (fix: `chmod 600`) or when `wrapper_url`
-points off-loopback (the wrapper API has no authentication — keep it
-on 127.0.0.1); URLs starting with `-` are rejected everywhere so a
-pasted "link" can never become an engine flag; `.gitignore` blocks
-`*.apk`/`*.apkm` and wrapper session data from accidental commits.
+- Do not commit or share `config.toml` secrets, cookies, gamdl config, wrapper
+  data, or logs with tokens.
+- Keep wrapper-v2 on `127.0.0.1`; never expose its port.
+- Bulker never bundles Apple libraries or wrapper-v2 images.

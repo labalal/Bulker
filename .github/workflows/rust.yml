@@ -18,8 +18,16 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux-x86_64
-          - os: macos-latest # Apple Silicon (arm64)
+            bin: bulker-rs
+            asset: bulker-rs-linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+            bin: bulker-rs.exe
+            asset: bulker-rs-windows-x86_64.exe
+          - os: macos-latest
             platform: macos-arm64
+            bin: bulker-rs
+            asset: bulker-rs-macos-arm64
 
     steps:
       - name: Checkout Code
@@ -29,25 +37,26 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build Binary
-        working-directory: ./rust
-        run: cargo build --release
+        run: cargo build --release --manifest-path rust/Cargo.toml
 
       - name: Stage asset + checksum
+        shell: bash
         run: |
-          cp rust/target/release/bulker-rs "bulker-rs-${{ matrix.platform }}"
+          cp "rust/target/release/${{ matrix.bin }}" "${{ matrix.asset }}"
           if command -v sha256sum >/dev/null; then
-            sha256sum "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+            sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
           else
-            shasum -a 256 "bulker-rs-${{ matrix.platform }}" > "bulker-rs-${{ matrix.platform }}.sha256"
+            shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
           fi
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            bulker-rs-${{ matrix.platform }}
-            bulker-rs-${{ matrix.platform }}.sha256
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
             install.sh
+            install.ps1
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
         env:

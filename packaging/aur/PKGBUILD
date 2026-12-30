@@ -1,33 +1,33 @@
 # Maintainer: Bulker contributors
-# Canonical packaging repo (GitHub mirror): https://github.com/labalal/aur-bulker
-# Publish to AUR (needs your AUR account with an SSH key registered):
-#   git clone https://github.com/labalal/aur-bulker && cd aur-bulker
-#   makepkg --printsrcinfo > .SRCINFO && git add . && git commit -m "v1.0.0"
-#   git remote add aur ssh://aur@aur.archlinux.org/bulker.git
-#   git push aur HEAD:master        # first push creates the AUR package
+# AUR package name: bulker (checked free on 2026-12-30).
+#
+# Publish/update (needs your AUR account with an SSH key):
+#   git clone ssh://aur@aur.archlinux.org/bulker.git   # first clone may fail until first push
+#   # or use the GitHub mirror: https://github.com/labalal/aur-bulker
+#   makepkg --printsrcinfo > .SRCINFO
+#   git add PKGBUILD .SRCINFO && git commit -m "Update to 1.3.0"
+#   git push aur HEAD:master
+#
+# AUR hosts PKGBUILDs only, not binaries. Binary-only releases belong in a
+# separate `bulker-bin` package, but this package builds from the tagged
+# source archive. Replace SKIP with `updpkgsums` output after tagging v1.3.0.
 pkgname=bulker
-pkgver=1.0.0
+pkgver=1.3.0
 pkgrel=1
-pkgdesc="Terminal music downloader: Apple Music via gamdl (AAC/ALAC), YouTube via yt-dlp, adb push"
+pkgdesc="Cross-platform music downloader wrapper: yt-dlp, gamdl + wrapper-v2, FLAC, adb push"
 arch=('x86_64' 'aarch64')
 url="https://github.com/labalal/Bulker"
 license=('MIT')
-depends=('ffmpeg' 'aria2' 'yt-dlp' 'android-tools')
+depends=('ffmpeg' 'yt-dlp')
 makedepends=('cargo')
-optdepends=('gamdl: Apple Music downloads (install via uv tool install "gamdl[widevine]")'
-            'bun: faster YouTube extraction in yt-dlp')
+optdepends=('aria2: faster multi-connection downloads'
+            'gamdl: Apple Music downloads (install via uv/pipx, external tool)'
+            'android-tools: push music to an Android phone')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('cd9b126dff1d019eb2bd240b0c217ae5a4b2d8befd2e3c0cf43e5f1c19cdc89c')
+sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/Bulker-$pkgver"
-  # Strip GCC -flto tokens from makepkg CFLAGS/CXXFLAGS/LDFLAGS: if the
-  # user's makepkg.conf enables -flto=auto there, the cc crate compiles
-  # the bundled sqlite3/mimalloc C code to slim LTO bytecode objects
-  # that the final rustc link (lld/BFD, no GCC LTO plugin) cannot read,
-  # failing with undefined mi_*/sqlite3_* symbols. Verified on Arch
-  # makepkg; plain cargo/rustup and release CI do not set -flto.
-  # (Rust-side LTO from Cargo.toml is unaffected.)
   export CFLAGS="$(echo "$CFLAGS" | sed 's/-flto[^ ]*//g')"
   export CXXFLAGS="$(echo "$CXXFLAGS" | sed 's/-flto[^ ]*//g')"
   export LDFLAGS="$(echo "$LDFLAGS" | sed 's/-flto[^ ]*//g')"
