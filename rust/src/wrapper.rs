@@ -169,14 +169,20 @@ fn describe_api_error(body: &str) -> String {
         "worker_busy" => {
             "wrapper worker is busy; a login or 2FA challenge is already running. Finish it or wait."
         }
-        "authentication_failed" => "Apple rejected the Apple ID, password, or 2FA code.",
+        "authentication_failed" => {
+            "wrapper-v2 could not finish Apple login. Check the wrapper log for `session.auth_diagnostic` (`unhandled_dialog` means Apple showed a dialog the wrapper does not handle). The Apple ID, password, or 2FA code may also be wrong."
+        }
         "invalid_auth_code" => "The 2FA code must be exactly 6 digits.",
-        "invalid_challenge" | "no_pending_challenge" => {
+        "invalid_challenge" | "no_pending_challenge" | "challenge_expired" => {
             "The 2FA challenge is missing or expired. Run `bulker-rs wrapper auth` again."
         }
-        "invalid_params" => "wrapper rejected the login fields.",
-        "session_expired" | "authentication_required" => {
+        "invalid_params" | "invalid_json" => "wrapper rejected the login fields.",
+        "session_expired" | "authentication_required" | "not_authenticated" => {
             "The Apple session expired. Run `bulker-rs wrapper auth` again."
+        }
+        "already_authenticated" => "The Apple session is already authenticated.",
+        "worker_timeout" | "worker_unavailable" | "login_worker_closed" => {
+            "wrapper-v2 worker stopped or timed out. Check the wrapper log and run `bulker-rs wrapper auth` again."
         }
         _ => "wrapper-v2 request failed.",
     };
@@ -316,7 +322,8 @@ fn pending_challenge(url: &str) -> Option<String> {
     }
 }
 
-fn complete_challenge(url: &str, challenge_id: &str) -> i32 {
+fn complete_challenge(url: &str, initial_id: &str) -> i32 {
+    let mut challenge_id = initial_id.to_string();
     println!("Apple 2FA challenge is pending.");
     loop {
         let code = util::read_line("6-digit 2FA code (empty cancels): ").unwrap_or_default();
@@ -324,7 +331,7 @@ fn complete_challenge(url: &str, challenge_id: &str) -> i32 {
         if code.is_empty() {
             let body = format!(
                 "{{\"challenge_id\":\"{}\",\"code\":\"\"}}",
-                json_escape(challenge_id)
+                json_escape(&challenge_id)
             );
             let _ = http_request(
                 url,
@@ -342,7 +349,7 @@ fn complete_challenge(url: &str, challenge_id: &str) -> i32 {
         }
         let body = format!(
             "{{\"challenge_id\":\"{}\",\"code\":\"{}\"}}",
-            json_escape(challenge_id),
+            json_escape(&challenge_id),
             json_escape(code)
         );
         let Some(reply) = http_request(
@@ -360,10 +367,19 @@ fn complete_challenge(url: &str, challenge_id: &str) -> i32 {
                 println!("[PASS] Apple session: authenticated");
                 return 0;
             }
+            202 => match json_string_field(&reply.body, "challenge_id") {
+                Some(next) => {
+                    println!("Apple asked for another 2FA code.");
+                    challenge_id = next;
+                }
+                None => {
+                    eprintln!("wrapper-v2 asked for another 2FA code but sent no challenge id.");
+                    return 1;
+                }
+            },
             400 => {
-                let msg = describe_api_error(&reply.body);
-                eprintln!("{msg}");
-                if msg.contains("invalid_auth_code") {
+                eprintln!("{}", describe_api_error(&reply.body));
+                if json_string_field(&reply.body, "code").as_deref() == Some("invalid_auth_code") {
                     continue;
                 }
                 return 1;
@@ -611,5 +627,21 @@ mod tests {
         );
         let err = describe_api_error(r#"{"error":{"code":"worker_busy"}}"#);
         assert!(err.contains("worker_busy"));
+    }
+
+    #[test]
+    fn parses_repeated_challenge_and_auth_failure() {
+        let raw = "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\n\r\n{\"status\":\"challenge\",\"kind\":\"two_factor\",\"challenge_id\":\"2\"}";
+        let reply = parse_http_response(raw).unwrap();
+        assert_eq!(reply.status, 202);
+        assert_eq!(
+            json_string_field(&reply.body, "challenge_id").as_deref(),
+            Some("2")
+        );
+        let err = describe_api_error(
+            r#"{"error":{"code":"authentication_failed","restart_required":false,"retryable":false}}"#,
+        );
+        assert!(err.contains("authentication_failed"));
+        assert!(err.contains("unhandled_dialog"));
     }
 }
