@@ -87,6 +87,33 @@ ffmpeg -i transfer.flac -af "adeclick,afftdn=nr=6" -c:a flac cleaned.flac
 Bulker's `convert` only does the lossless transcode. It never applies
 `loudnorm`, EQ, denoise, or upscaling automatically.
 
+## Alternative "remaster" / upscaling tools you can test
+
+Bulker does not install or run these. Test them on copies, keep the original,
+and label any AI result as an enhanced copy. None of them adds true missing
+audio information.
+
+| Tool / binary | What it does | Honest result |
+|---------------|--------------|---------------|
+| `ffmpeg` filters | resample, `loudnorm`, EQ, `adeclick`, `afftdn`, `dynaudnorm`, `alimiter` | Real sound processing; cannot restore lost detail |
+| `sox` / `libsoxr` | high-quality resampling, dither, filters | Changes sample rate and noise shape, not information |
+| `zita-resampler` | high-quality sample-rate conversion | Resampling only |
+| `matchering` / `matchering-cli` | matches a reference master's EQ and loudness | A new master; not recovery |
+| `demucs` / `spleeter` | separate a mix into stems | Can remix/rebalance; may add artifacts; not lossless recovery |
+| `audiosr` (AudioSR) | ML audio super-resolution | Guesses high frequencies and invents detail; AI-enhanced only |
+| `DeepFilterNet` / `Resemble Enhance` | speech denoise/enhance | Speech only; not music restoration |
+| `MakeMKV` / `eac3to` / `ffmpeg` | extract real lossless TrueHD/MLP from disc sources | Legitimate lossless source handling, not upscaling |
+| `metaflac` / `AtomicParsley` / `MP4Box` / `kid3-cli` | tags and cover art | Adds text/art metadata, not audio bits |
+
+Note on Atmos and TrueHD:
+
+- A real **Dolby TrueHD / MLP** track is lossless. Extracting or passing it
+  through is valid, and Bulker's `convert` accepts `truehd` and `mlp`.
+- Apple Music **Atmos** is delivered as a lossy AC-3/E-AC-3 spatial mix, not
+  TrueHD. It cannot be turned into lossless TrueHD by ffmpeg.
+- "Adding extra bits" to an already lossy file only makes a larger file. It
+  does not add information.
+
 ## Bitrate checks
 
 - Apple AAC is 256 kbps. Apple Lossless bitrate depends on the music.

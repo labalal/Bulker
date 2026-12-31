@@ -32,10 +32,12 @@ same `rust/` folder. There is no parallel `rust-v2` crate.
 | `audio.rs` | ffprobe codec check, lossless-only FLAC conversion |
 | `queue.rs` | Persistent queue, atomic saves, retry and pause after network loss |
 | `push.rs` | Optional adb push |
-| `util.rs` | PATH lookup (Windows extensions), prompt helpers, file scan |
+| `telemetry.rs` | Local-only OpenTelemetry-style JSONL spans, metrics and logs |
+| `util.rs` | PATH lookup (Windows extensions), process runner, prompt helpers, file scan |
 
 Dependencies: `serde`, `toml`, `mimalloc`. No async runtime, no SQLite, no
-TUI framework, no HTTP client crate.
+TUI framework, no HTTP client crate. See [DESIGN.md](DESIGN.md) for
+requirements, modularity rules, access patterns and profiling.
 
 ## First-run flow
 
@@ -90,6 +92,7 @@ URL -> validate (reject leading '-') -> route
 
 `queue.txt` holds one URL per line, next to `config.toml`.
 
+- `queue run` loads the list once into memory, then saves only on change.
 - `queue add/list/remove/clear`.
 - `queue run` takes the first item, downloads it, then atomically removes it
   (temp file + rename) **only after success**.
@@ -106,20 +109,32 @@ URL -> validate (reject leading '-') -> route
 |------|---------|--------------|
 | `config.toml` | Settings only (no secrets) | setup / `config set` |
 | `queue.txt` | Pending URLs | add/remove/clear, and after each success |
+| `telemetry.jsonl` | Local spans, metrics and logs | every command and external call; rotates at 5 MB |
 | gamdl config | Apple token/wrapper URL | gamdl itself |
 | wrapper volume | Apple session/device identity | wrapper-v2 itself |
 | downloads | Audio files | engine |
 
-No database is needed for a run-to-completion CLI. If history is added later,
-use SQLite WAL and commit only after a download succeeds; do not store
-cookies, tokens, or full authenticated URLs.
+No database is needed for a run-to-completion CLI. The queue is a small
+ordered list held in memory and saved as `queue.txt`. Do not add a second
+RAM database or a 100 MB cache without a measured need. If history is added
+later, use one SQLite WAL database on disk and commit only after a download
+succeeds; do not store cookies, tokens, or full authenticated URLs.
+
+## Local telemetry
+
+`telemetry.rs` writes OpenTelemetry-style JSONL records (`span`, `metric`,
+`log`) to `telemetry.jsonl` next to `config.toml`. It has no network code and
+never sends data to a provider. External process spans store the program name
+and argument count only, not arguments. Use `bulker-rs telemetry path|tail|clear`
+and `config set telemetry false` to control it. The file is mode `0600` on
+Unix and rotates at 5 MB.
 
 ## Memory, failure, security
 
 - **Allocator:** mimalloc (fast on Windows and Linux). Audio is streamed by
   subprocesses; Bulker never loads audio files into RAM. The queue loads only
-  URL strings. Memory is freed when each command exits; nothing runs as a
-  daemon.
+  URL strings. Telemetry appends a few small lines per call. Memory is freed
+  when each command exits; nothing runs as a daemon.
 - **Lint/CI:** `cargo fmt --check`, `cargo clippy --all-targets -D warnings`,
   and `cargo test` run on GitHub and Codeberg CI. `#![forbid(unsafe_code)]`.
 - **Secrets:** no cookie files are written; setup never prints tokens. Browser
@@ -134,6 +149,7 @@ cookies, tokens, or full authenticated URLs.
 
 - `main` — stable releases only.
 - `dev` — integration branch; feature branches start from `dev`.
+- `feat/redesign-audio` — current redesign branch in this repo.
 - `feat/<short-name>` / `fix/<short-name>` — short-lived work branches.
 - Pull request: `feat/*` -> `dev`; release PR: `dev` -> `main`; tag `vX.Y.Z`
   on `main`.

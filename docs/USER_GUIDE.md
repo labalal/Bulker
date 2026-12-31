@@ -120,7 +120,8 @@ No URL starts the paste loop. Files go to:
 - `~/MusicDownloads/apple/...` for Apple
 - `~/MusicDownloads/<uploader>/...` for YouTube and other yt-dlp sites
 
-Change the folder with `--dir DIR` or `config set download_dir DIR`.
+Change the folder with `--dir DIR` or `config set download_dir DIR`. A leading
+`~` is expanded to your home folder, for example `--dir ~/Music`.
 
 ## 4. Queue and network loss
 
@@ -154,7 +155,24 @@ bulker-rs push
 bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
 ```
 
-## 7. Config reference
+## 7. Local telemetry and profiling
+
+Bulker records local OpenTelemetry-style spans, metrics and logs in
+`telemetry.jsonl` next to `config.toml`. It has no network exporter and never
+sends this file to any provider. It records timings, program names, counts and
+status; it does not record cookies, tokens or argument values.
+
+```sh
+bulker-rs telemetry path
+bulker-rs telemetry tail 50
+bulker-rs telemetry clear
+bulker-rs config set telemetry false      # turn off
+```
+
+Use `telemetry tail` to see which call was slow. See [DESIGN.md](DESIGN.md) for
+the profiling workflow and the queue/RAM-cache decision.
+
+## 8. Config reference
 
 ```sh
 bulker-rs config show
@@ -184,10 +202,15 @@ bulker-rs config set KEY VALUE
 | `request_delay_ms` | `1500` | pause between queued items |
 | `queue_attempts` | `3` | queue retries before stopping |
 | `queue_pause_secs` | `30` | wait before each queue retry |
+| `telemetry` | `true` | write local-only JSONL spans/metrics/logs |
+| `telemetry_max_bytes` | `5242880` | rotate telemetry at this size |
 | `adb_device` | auto | Android serial for push |
 | `phone_music_dir` | `/storage/emulated/0/Music` | phone target folder |
 
-## 8. Troubleshooting
+`~` is expanded in `download_dir`, `wrapper_dir`, `youtube_cookies_file`,
+`ytdlp_plugin_dir` and `--dir`.
+
+## 9. Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
@@ -200,8 +223,10 @@ bulker-rs config set KEY VALUE
 | `convert` refuses file | source is lossy; download lossless from Apple instead |
 | Queue stopped | network or auth issue; fix, then `bulker-rs queue run` |
 | aria2c missing | optional; install aria2 or use `--no-aria2c` |
+| Need to debug a failed call | `bulker-rs telemetry tail 50` and check the `process.exec` span |
+| Path saved as `~` literally | `config set` now expands `~`; re-run setup or set the absolute path |
 
-## 9. Safety
+## 10. Safety
 
 - Do not commit or share `config.toml` secrets, cookies, gamdl config, wrapper
   data, or logs with tokens.

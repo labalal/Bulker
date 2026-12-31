@@ -123,6 +123,11 @@ bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
 bulker-rs config show
 bulker-rs config set browser firefox
 bulker-rs config set rate_limit_kib 4096
+bulker-rs config set telemetry false
+
+bulker-rs telemetry path          # local JSONL spans/metrics/logs
+bulker-rs telemetry tail 50
+bulker-rs telemetry clear
 ```
 
 ### Config
@@ -134,6 +139,16 @@ One TOML file, no secrets stored:
 - Queue: `queue.txt` next to `config.toml`
 
 Cookies stay in the browser. Apple credentials stay in gamdl / wrapper-v2.
+A leading `~` in `download_dir`, `wrapper_dir`, cookies/plugin paths and
+`--dir` is expanded to your home folder.
+
+### Local telemetry
+
+`telemetry.jsonl` sits next to `config.toml`. It stores OpenTelemetry-style
+spans, metrics and logs for local debugging only. Bulker has no network
+exporter and never sends it to any provider. It records program names and
+durations, not argument values, cookies or tokens. Turn it off with
+`bulker-rs config set telemetry false` or `BULKER_TELEMETRY=0`.
 
 ## Repository layout
 
@@ -156,4 +171,5 @@ external tool; wrapper-v2 is an external Docker service.
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - [docs/AUDIO_QUALITY.md](docs/AUDIO_QUALITY.md)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/DESIGN.md](docs/DESIGN.md) — requirements, modularity, access patterns, profiling
 - [docs/RELEASING.md](docs/RELEASING.md)

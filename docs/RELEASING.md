@@ -35,6 +35,12 @@ fix/*     short-lived bug fixes
 | `revamp` | old beta branch | archive/delete after confirming tags exist |
 | `feat/redesign-audio` | this redesign (same `rust/` crate) | test on Nix, then PR to `dev` |
 
+Note: `origin/dev` is currently 41 commits behind `origin/main`. A PR from
+`feat/redesign-audio` into `dev` will include the newer `main` work. If you
+want a small PR, first fast-forward `dev` to `main` (or merge `main` into
+`dev`), then open the PR. Test the feature branch directly if you do not want
+to touch `dev` yet.
+
 ## CI jobs
 
 - GitHub: `.github/workflows/ci.yml`
