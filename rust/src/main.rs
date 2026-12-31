@@ -11,6 +11,7 @@ mod push;
 mod queue;
 mod setup;
 mod telemetry;
+mod tui;
 mod util;
 mod wrapper;
 mod youtube;
@@ -148,15 +149,23 @@ fn run_menu() -> i32 {
         }
     }
     loop {
-        println!("\n=== Bulker {VERSION} ===");
-        println!(" 1) Download music — best source quality");
-        println!(" 2) Queue downloads (resume after network loss)");
-        println!(" 3) Convert lossless M4A/ALAC to FLAC");
-        println!(" 4) Apple wrapper-v2 status (ALAC / Hi-Res Lossless)");
-        println!(" 5) Doctor — check tools and auth");
-        println!(" 6) Guided setup");
-        println!(" 0) Quit");
-        match util::read_line("Choose 0-6: ").as_deref() {
+        let theme = tui::theme_from_config(&cfg.theme, cfg.add_apple_codec());
+        let pal = tui::palette(theme);
+        tui::header(VERSION, &pal, "music downloader");
+        tui::item("1", "Download music", "best source quality", &pal);
+        tui::item("2", "Queue", "resume after network loss", &pal);
+        tui::item("3", "Convert", "lossless ALAC/M4A to FLAC", &pal);
+        tui::item("4", "Wrapper-v2", "Apple ALAC / Hi-Res Lossless", &pal);
+        tui::item("5", "Doctor", "check tools and auth", &pal);
+        tui::item("6", "Setup", "guided setup", &pal);
+        tui::item(
+            "7",
+            "Theme",
+            &format!("{} (auto|apple|youtube)", pal.name),
+            &pal,
+        );
+        tui::item("0", "Quit", "leave Bulker", &pal);
+        match util::read_line("Choose 0-7: ").as_deref() {
             None | Some("0") | Some("q") => return 0,
             Some("1") => {
                 let urls = read_urls();
@@ -192,7 +201,20 @@ fn run_menu() -> i32 {
                     audio::run_convert(&[p]);
                 }
             }
-            Some("4") => wrapper::print_status(&cfg),
+            Some("4") => {
+                wrapper::print_status(&cfg);
+                let action = util::read_line("start (s), stop (x), logs (l), Enter to go back: ")
+                    .unwrap_or_default();
+                let cmd = match action.as_str() {
+                    "s" => Some("start"),
+                    "x" => Some("stop"),
+                    "l" => Some("logs"),
+                    _ => None,
+                };
+                if let Some(c) = cmd {
+                    let _ = wrapper::run(&[c.to_string()], &cfg);
+                }
+            }
             Some("5") => {
                 setup::run_doctor(&cfg, false);
             }
@@ -202,7 +224,20 @@ fn run_menu() -> i32 {
                     cfg = fresh;
                 }
             }
-            Some(other) => println!("  '{other}' is not 0-6, try again."),
+            Some("7") => {
+                let cur = cfg.theme.clone();
+                let next = match cur.as_str() {
+                    "apple" => "youtube",
+                    "youtube" => "auto",
+                    _ => "apple",
+                };
+                cfg.theme = next.to_string();
+                match cfg.save(&path) {
+                    Ok(()) => println!("  Theme set to {next}."),
+                    Err(e) => eprintln!("  Could not save theme: {e}"),
+                }
+            }
+            Some(other) => println!("  '{other}' is not 0-7, try again."),
         }
     }
 }

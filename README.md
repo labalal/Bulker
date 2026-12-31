@@ -124,6 +124,7 @@ bulker-rs config show
 bulker-rs config set browser firefox
 bulker-rs config set rate_limit_kib 4096
 bulker-rs config set telemetry false
+bulker-rs config set theme apple        # Apple Music palette; youtube = red
 
 bulker-rs telemetry path          # local JSONL spans/metrics/logs
 bulker-rs telemetry tail 50

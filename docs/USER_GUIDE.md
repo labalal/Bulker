@@ -190,6 +190,7 @@ bulker-rs config set KEY VALUE
 | `apple_codec` | `aac` | `aac`, `alac`, `alac-lossless`, `alac-hires`, `atmos`, ... |
 | `apple_priority` | empty | fallback list, e.g. `alac-hires,alac,aac` |
 | `apple_to_flac` | `false` | transcode new lossless Apple `.m4a` to FLAC |
+| `theme` | `auto` | terminal palette: `auto`, `apple`, `youtube` |
 | `wrapper_url` | `http://127.0.0.1:8080` | wrapper-v2 endpoint (keep loopback) |
 | `wrapper_dir` | auto-discover | folder with wrapper-v2 compose file |
 | `download_dir` | `~/MusicDownloads` | output folder |

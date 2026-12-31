@@ -36,6 +36,9 @@ pub struct Config {
     /// Convert new Apple .m4a downloads to FLAC (lossless).
     #[serde(default)]
     pub apple_to_flac: bool,
+    /// Terminal UI palette: `auto`, `apple`, or `youtube`.
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default = "default_wrapper_url")]
     pub wrapper_url: String,
     /// Directory that contains wrapper-v2's compose file.
@@ -92,6 +95,9 @@ fn default_format() -> String {
 fn default_apple_codec() -> String {
     DEFAULT_APPLE_CODEC.into()
 }
+fn default_theme() -> String {
+    "auto".into()
+}
 fn default_wrapper_url() -> String {
     DEFAULT_WRAPPER_URL.into()
 }
@@ -142,6 +148,7 @@ impl Default for Config {
             apple_codec: default_apple_codec(),
             apple_priority: None,
             apple_to_flac: false,
+            theme: default_theme(),
             wrapper_url: default_wrapper_url(),
             wrapper_dir: None,
             download_dir: default_download_dir(),

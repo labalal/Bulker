@@ -459,6 +459,22 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
         "apple_to_flac" => {
             cfg.apple_to_flac = matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
+        "theme" => {
+            if !matches!(
+                v.to_lowercase().as_str(),
+                "auto"
+                    | "apple"
+                    | "apple-music"
+                    | "applemusic"
+                    | "youtube"
+                    | "youtube-music"
+                    | "ytm"
+                    | "red"
+            ) {
+                return Err("theme must be auto, apple, or youtube".into());
+            }
+            cfg.theme = v.to_lowercase();
+        }
         "wrapper_url" => {
             if v.is_empty() {
                 return Err("wrapper_url cannot be empty".into());
@@ -526,7 +542,7 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
         _ => {
             return Err(
                 "unknown key (browser, youtube_format, youtube_cookies_file, ytdlp_plugin_dir, \
-                 apple_codec, apple_priority, apple_to_flac, wrapper_url, wrapper_dir, \
+                 apple_codec, apple_priority, apple_to_flac, theme, wrapper_url, wrapper_dir, \
                  download_dir, adb_device, phone_music_dir, use_aria2c, aria2c_connections, \
                  rate_limit_kib, sleep_requests, sleep_interval, retries, retry_sleep, \
                  request_delay_ms, queue_attempts, queue_pause_secs, telemetry, \

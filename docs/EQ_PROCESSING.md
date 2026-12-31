@@ -148,6 +148,45 @@ ffprobe -v error -select_streams a:0 \
 - Play the `.flac` (or `.m4a` ALAC) files in Strawberry. The EarPods play them
   at 48 kHz max; 96/192 kHz files are resampled by PipeWire.
 
+### ClassiPod and ALAC: why it can fail
+
+**ClassiPod** is a free open-source iPod Classic style player. It does not
+ship its own ALAC decoder.
+
+- On **Android**, ClassiPod uses Flutter `just_audio`, which normally uses the
+  Android media stack (ExoPlayer/Media3 and the phone's MediaCodec). Stock
+  Android does not include an ALAC decoder. AAC and FLAC play; ALAC `.m4a`
+  can fail, show as missing, or play silent. ClassiPod issue #125 tracks ALAC
+  support.
+- On **Linux and Windows**, ClassiPod uses `media_kit` (FFmpeg based) for
+  playback, but its format table does not list ALAC yet.
+- **Fix for ClassiPod:** convert Apple lossless ALAC to FLAC. FLAC is also
+  lossless, and ClassiPod supports it on every platform. Bulker keeps the
+  sample rate and bit depth:
+  ```sh
+  bulker-rs music "https://music.apple.com/..." \
+    --apple-priority alac-hires,alac-lossless,alac,aac --to-flac
+  # existing file or folder:
+  bulker-rs convert --replace ~/MusicDownloads/apple
+  ```
+- File extension is not enough. ClassiPod reads `.m4a` AAC fine, but `.m4a`
+  ALAC needs a decoder it does not have. `ffprobe` shows the difference:
+  `codec_name=alac` means ALAC; `codec_name=aac` means AAC.
+- Other open-source Android players with built-in FFmpeg decoders (for
+  example Auxio with its FFmpeg extension) can play ALAC directly.
+
+### TUI theme colors
+
+Bulker's terminal menu has two built-in palettes:
+
+- **Apple Music**: pink/red accent (`#FA2D48`).
+- **YouTube Music**: red accent (`#FF0033`).
+
+Set one with `bulker-rs config set theme apple` or
+`bulker-rs config set theme youtube`. `auto` uses Apple when an Apple lossless
+codec is configured, otherwise YouTube. Press `7` in the menu to cycle
+themes. Colors turn off for pipes, `NO_COLOR=1`, and `TERM=dumb`.
+
 ## 3. Apple Music settings (Android and Mac/Windows)
 
 **Android — Apple Music app**
