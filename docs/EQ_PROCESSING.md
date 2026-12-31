@@ -1,8 +1,9 @@
 # EarPods USB-C, Apple Music, and safe EQ without root
 
-This guide is for an **Android phone** and a **Mac or Windows PC**, with
-**Apple EarPods (USB-C)**. It explains the real quality limit, what Atmos can
-do on wired earphones, and how to adjust the sound (EQ) without root.
+This guide is for an **Arch Linux laptop** (music only), an **Android phone**,
+and a **Mac or Windows PC**, with **Apple EarPods (USB-C)**. It explains the
+real quality limit, what kHz and kbps mean, what Atmos can do on wired
+earphones, and how to adjust the sound (EQ) without root.
 
 Bulker stays strict: **no upscaling, no fake remaster, no AI detail.** Read
 [AUDIO_QUALITY.md](AUDIO_QUALITY.md) for the rules.
@@ -24,18 +25,130 @@ EarPods (USB-C) have a small DAC inside. It supports **16-bit/44.1 kHz to
 - To hear true 24-bit/192 kHz you need a USB-C DAC dongle that supports it.
 - The Apple USB-C to 3.5 mm adapter has the same 24-bit/48 kHz limit.
 
-### Atmos on wired earphones
+### What kHz means (and why the limit is 48)
 
-- Apple Music Atmos is **lossy**. It is not "more bits of lossless".
-- Wired earphones can play the stereo mix. On iPhone, set Spatial Audio for
-  wired headphones to **Always On** (no head tracking).
-- EarPods are stereo. They cannot play real height channels.
-- For pure stereo lossless, set Atmos off in Apple Music and play the lossless
-  stereo track instead.
-- True lossless Atmos/TrueHD comes only from Blu-ray or bought downloads and
-  needs a multichannel decoder and speakers.
+- **kHz** is "kilohertz": **1,000 cycles or samples per second**.
+  - Sample rate 48 kHz = 48,000 samples every second.
+  - Sound frequency 20 kHz = a very high treble tone, near the top of human
+    hearing.
+- **Sample rate** is how many times per second the ADC records the waveform.
+  - A sample rate can capture frequencies up to **half** of that rate.
+  - 44.1 kHz captures up to 22.05 kHz. 48 kHz captures up to 24 kHz.
+  - Most people hear up to about 20 kHz, and less with age. So 44.1 and 48 kHz
+    already cover all audible stereo music.
+  - 96 kHz and 192 kHz capture far above hearing. They give more room for
+    studio effects and filtering, but they do not add new audible detail to
+    normal music.
+- **Bit depth** (16-bit, 24-bit) is the number of levels used per sample.
+  More bits mean a lower noise floor and more headroom. 16-bit is CD quality.
+  24-bit is a little better for editing and quiet passages.
+- The EarPods DAC chip stops at 48 kHz. Files at 96 or 192 kHz are resampled
+  down to 48 kHz by the player or the system. That is normal. Keep the
+  original file for a future DAC or better headphones.
 
-## 2. Apple Music settings (Android and Mac/Windows)
+### 768 kHz or 768 kbps? (Dolby Atmos)
+
+- Atmos on Apple Music is delivered at **up to 768 kbps** (kilobits per
+  second). That is **bitrate** = compressed data size per second, not a sample
+  rate. It is not 768 kHz.
+- For comparison: stereo CD lossless is about 1,411 kbps. Atmos is a
+  multi-channel spatial mix squeezed into less data, so it is **lossy**.
+- A 768 kbps Atmos track is still not lossless. It can sound spacious, but it
+  has thrown away data.
+
+### Atmos on wired earphones, and which wired earphones do it
+
+- Apple Music Atmos on **any headphones** is rendered by the phone, computer,
+  or DAC into a **two-channel stereo mix** with virtual space. The earphones
+  do not decode Atmos.
+- So **any wired earphone can play the stereo downmix**, including EarPods
+  USB-C. On iPhone, set Spatial Audio for wired headphones to **Always On**.
+- Head tracking (sound stays fixed when you turn your head) needs movement
+  sensors. That is found in wireless AirPods Pro / Max, not usual wired
+  earphones.
+- **Real Atmos** (sound from above and behind) needs many speakers: a
+  5.1.2 or 7.1.4 speaker set, a soundbar with up-firing speakers, or an AV
+  receiver. Stereo earphones cannot make real height channels.
+- For a **wider stereo sound stage** from wired headphones, open-back
+  headphones help most (for example Sennheiser HD 599, Beyerdynamic DT 990
+  Pro, Philips Fidelio X2HR). They need a USB-C DAC or amp with a 3.5 mm
+  output. You said you do not want to buy a DAC now, so EarPods USB-C are
+  fine for pure stereo lossless at 24-bit/48 kHz.
+- If you later want true Hi-Res or more sound stage: buy a USB-C DAC that
+  supports 24-bit/192 kHz and a 3.5 mm output, then open-back headphones.
+- For pure stereo lossless, set Atmos **Off** in Apple Music and play the
+  lossless stereo track.
+
+## 2. Arch Linux: free open-source music stack
+
+Your Arch laptop can play Apple lossless files downloaded by gamdl/Bulker.
+Linux has no Apple Music lossless app in the browser, so local files are the
+reliable route. Everything below is free and open source.
+
+Install the base stack:
+
+```sh
+sudo pacman -S pipewire pipewire-pulse wireplumber ffmpeg yt-dlp
+sudo pacman -S strawberry easyeffects pavucontrol   # player, EQ, volume panel
+# optional faster downloads:
+sudo pacman -S aria2
+```
+
+- **PipeWire + WirePlumber** is the audio server. It is already the Arch
+  default. It handles the EarPods USB-C as a normal USB audio device at
+  24-bit/48 kHz, with no root and no extra driver.
+- Check that the EarPods show up:
+  ```sh
+  wpctl status
+  ```
+  The EarPods appear under "Audio/Sink". Use `wpctl set-default ID` to make
+  them the default output.
+- **Strawberry** plays FLAC and ALAC (`.m4a`), manages a large music library,
+  and supports tags and cover art. VLC, Elisa, Audacious, and mpv also work.
+- **EasyEffects** gives system-wide parametric EQ on PipeWire. You run it as
+  your normal user. Add the "Equalizer" effect, pick a preset, and adjust by
+  ear. Keep changes small.
+- **Bit-perfect note:** EasyEffects processes the audio, so it is not
+  bit-perfect while active. For plain playback, do not run EasyEffects.
+  PipeWire keeps the EarPods path at 48 kHz/24-bit. Small resampling from
+  44.1 to 48 kHz is inaudible and normal on this DAC.
+- **Install Bulker** on Arch: use the installer or build the single Rust
+  crate:
+  ```sh
+  cd rust && cargo build --release
+  ./target/release/bulker-rs doctor
+  ```
+  `yt-dlp`, `ffmpeg`, and optional `aria2` are the only runtime tools.
+
+### Play Apple downloads as FLAC 24-bit
+
+gamdl downloads Apple lossless as **ALAC `.m4a`**. ALAC and FLAC are both
+lossless. Bulker can transcode ALAC to FLAC without losing audio data. The
+sample rate and bit depth stay the same (for example 24-bit/48 kHz, or
+24-bit/192 kHz when the release has it).
+
+```sh
+# Download best lossless tier and transcode new lossless files to FLAC
+bulker-rs music "https://music.apple.com/..." \
+  --apple-priority alac-hires,alac-lossless,alac,aac --to-flac
+
+# Or transcode an existing lossless file/folder later
+bulker-rs convert --replace song.m4a
+
+# Check the real format
+ffprobe -v error -select_streams a:0 \
+  -show_entries stream=codec_name,sample_rate,channels,bits_per_sample \
+  -of default=nw=1 song.flac
+```
+
+- AAC fallback files stay `.m4a`. `--to-flac` never pretends they are
+  lossless.
+- Atmos downloads are lossy. Do not convert them to FLAC and call them
+  lossless.
+- Play the `.flac` (or `.m4a` ALAC) files in Strawberry. The EarPods play them
+  at 48 kHz max; 96/192 kHz files are resampled by PipeWire.
+
+## 3. Apple Music settings (Android and Mac/Windows)
 
 **Android — Apple Music app**
 
@@ -59,10 +172,18 @@ EarPods (USB-C) have a small DAC inside. It supports **16-bit/44.1 kHz to
 - Windows uses the shared mixer by default. That is normal. No root is needed.
 - For local files, use foobar2000, MusicBee, or VLC.
 
-## 3. EQ without root
+## 4. EQ without root
 
 Small EQ changes are safe. They change the tone, not the audio data. Keep
 changes small (about ±3 dB) and keep the original file.
+
+### Arch Linux
+
+- **EasyEffects** — system-wide parametric EQ on PipeWire. Free and open
+  source. Run it as your user. It needs no root.
+- **Strawberry** — has a built-in graphic equalizer for playback.
+- **mpv** — has an audio filter chain (`--af=equalizer=...`) for advanced
+  use. `mpv` can also play ALAC and FLAC directly.
 
 ### Android
 
@@ -108,17 +229,12 @@ small starting point, then adjust by ear:
 If it sounds harsh or artificial, lower the gains. Prefer no EQ if you like
 the original.
 
-## 4. Manual ffmpeg EQ on files (optional, keep original)
+## 5. Manual ffmpeg EQ on files (optional, keep original)
 
 Use only on lossless input (`flac`, `alac`, PCM). This is a real tone change,
 not recovery. Keep the original file.
 
 ```sh
-# Check the true format first
-ffprobe -v error -select_streams a:0 \
-  -show_entries stream=codec_name,sample_rate,channels,bits_per_sample \
-  -of default=nw=1 song.m4a
-
 # Small EQ example, lossless in and out
 ffmpeg -i song.flac -map 0:a:0 -map_metadata 0 \
   -af "volume=-3dB,equalizer=f=100:t=q:w=0.7:g=2,equalizer=f=3000:t=q:w=1.0:g=-2" \
@@ -127,25 +243,6 @@ ffmpeg -i song.flac -map 0:a:0 -map_metadata 0 \
 
 Do not upsample to 192 kHz "for quality". It only makes a larger file.
 EarPods stop at 48 kHz anyway.
-
-## 5. Local files from Bulker
-
-Bulker downloads the best Apple tier you choose, for example:
-
-```sh
-# Best lossless tier available (24/96 or 24/192 files stay untouched)
-bulker-rs music "https://music.apple.com/..." \
-  --apple-priority alac-hires,alac-lossless,alac,aac --to-flac
-
-# Pure stereo lossless, no Atmos mix
-bulker-rs music "https://music.apple.com/..." --apple-codec alac-lossless
-```
-
-- `--to-flac` converts only true lossless files. AAC fallback stays `.m4a`.
-- Play `.flac` or `.m4a` (ALAC) with UAPP on Android, Music/VLC/eqMac on Mac,
-  or foobar2000 on Windows.
-- The player downsamples 96/192 kHz files to 48 kHz for EarPods. That is
-  normal. Keep the original file for later better headphones or a DAC.
 
 ## 6. Hard rules for this setup
 
