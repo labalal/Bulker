@@ -146,6 +146,7 @@ bulker-rs convert --replace song.m4a # removes original after success
 
 `convert` only accepts lossless codecs (`alac`, `flac`, PCM, `truehd`/MLP,
 WavPack). It refuses MP3/AAC/Opus. See [AUDIO_QUALITY.md](AUDIO_QUALITY.md).
+For EarPods USB-C and no-root EQ, see [EQ_PROCESSING.md](EQ_PROCESSING.md).
 
 ## 6. Phone push (optional)
 

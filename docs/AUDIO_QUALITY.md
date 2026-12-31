@@ -114,6 +114,12 @@ Note on Atmos and TrueHD:
 - "Adding extra bits" to an already lossy file only makes a larger file. It
   does not add information.
 
+## EarPods USB-C, Atmos, and safe EQ
+
+If you use Apple EarPods (USB-C) with Android, Mac, or Windows, see
+[EQ_PROCESSING.md](EQ_PROCESSING.md) for the real 24-bit/48 kHz limit, wired
+Atmos limits, and no-root EQ options.
+
 ## Bitrate checks
 
 - Apple AAC is 256 kbps. Apple Lossless bitrate depends on the music.

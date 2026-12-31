@@ -170,6 +170,7 @@ external tool; wrapper-v2 is an external Docker service.
 
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - [docs/AUDIO_QUALITY.md](docs/AUDIO_QUALITY.md)
+- [docs/EQ_PROCESSING.md](docs/EQ_PROCESSING.md) — EarPods USB-C limits and safe EQ without root
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/DESIGN.md](docs/DESIGN.md) — requirements, modularity, access patterns, profiling
 - [docs/RELEASING.md](docs/RELEASING.md)
