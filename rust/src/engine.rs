@@ -1,6 +1,7 @@
 //! URL routing and download options shared by `music` and `queue`.
 
-use crate::{apple, config::Config, util, youtube};
+use crate::{apple, config::Config, telemetry, util, youtube};
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub struct DownloadOptions {
@@ -107,8 +108,13 @@ pub fn download_all(urls: &[String], cfg: &Config, opts: &DownloadOptions) -> bo
         eprintln!("No valid URLs.");
         return false;
     }
+    let total = valid.len();
     let (apple_urls, other_urls): (Vec<String>, Vec<String>) =
         valid.into_iter().partition(|u| is_apple_url(u));
+    let span = telemetry::Span::new("download.batch")
+        .attr("urls", total.to_string())
+        .attr("apple", apple_urls.len().to_string())
+        .attr("youtube", other_urls.len().to_string());
     let mut ok = true;
     if !apple_urls.is_empty() {
         let aopts = apple::Options {
@@ -117,7 +123,17 @@ pub fn download_all(urls: &[String], cfg: &Config, opts: &DownloadOptions) -> bo
             to_flac: opts.to_flac,
             dir: opts.dir.clone(),
         };
-        if let Err(e) = apple::download(&apple_urls, cfg, &aopts) {
+        let started = Instant::now();
+        let result = apple::download(&apple_urls, cfg, &aopts);
+        let status = if result.is_ok() { "ok" } else { "error" };
+        telemetry::metric(
+            "provider.download_ms",
+            started.elapsed().as_secs_f64() * 1000.0,
+            "ms",
+            &[("provider", "apple"), ("status", status)],
+        );
+        if let Err(e) = result {
+            telemetry::log("error", "apple download failed", &[("provider", "apple")]);
             eprintln!("Apple error: {e}");
             ok = false;
         }
@@ -128,11 +144,26 @@ pub fn download_all(urls: &[String], cfg: &Config, opts: &DownloadOptions) -> bo
             dir: opts.dir.clone(),
             aria2c: opts.aria2c,
         };
-        if let Err(e) = youtube::download(&other_urls, cfg, &yopts) {
+        let started = Instant::now();
+        let result = youtube::download(&other_urls, cfg, &yopts);
+        let status = if result.is_ok() { "ok" } else { "error" };
+        telemetry::metric(
+            "provider.download_ms",
+            started.elapsed().as_secs_f64() * 1000.0,
+            "ms",
+            &[("provider", "youtube"), ("status", status)],
+        );
+        if let Err(e) = result {
+            telemetry::log(
+                "error",
+                "youtube download failed",
+                &[("provider", "youtube")],
+            );
             eprintln!("YouTube error: {e}");
             ok = false;
         }
     }
+    span.finish(if ok { "ok" } else { "error" });
     ok
 }
 

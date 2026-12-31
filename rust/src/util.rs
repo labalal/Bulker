@@ -1,8 +1,10 @@
 //! Small shared helpers. No shell, no third-party process wrappers.
 
+use crate::telemetry;
+use std::ffi::OsStr;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// True when `prog` is executable on PATH. Handles Windows extensions.
 pub fn which(prog: &str) -> bool {
@@ -77,7 +79,8 @@ pub fn valid_url(u: &str) -> bool {
 
 pub fn is_audio(p: &Path) -> bool {
     const EXTS: &[&str] = &[
-        "m4a", "aac", "alac", "flac", "opus", "mp3", "ogg", "wav", "aiff",
+        "m4a", "aac", "alac", "flac", "opus", "mp3", "ogg", "wav", "aiff", "mka", "wv", "ape",
+        "tta", "thd", "mlp",
     ];
     p.extension()
         .and_then(|e| e.to_str())
@@ -105,16 +108,48 @@ pub fn collect_audio(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Run a command with inherited stdio. Prints the argv (minus secrets) on failure.
+/// Run a command with inherited stdio and record one local telemetry span.
+/// The span stores only the program name and argument count, never arguments.
 pub fn run_inherit(prog: &str, args: &[String]) -> Result<(), String> {
-    let status = Command::new(prog)
-        .args(args)
-        .status()
-        .map_err(|e| format!("cannot start {prog}: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{prog} failed ({status})"))
+    let span = telemetry::Span::new("process.exec")
+        .attr("program", prog)
+        .attr("args.count", args.len().to_string());
+    match Command::new(prog).args(args).status() {
+        Ok(status) if status.success() => {
+            span.finish("ok");
+            Ok(())
+        }
+        Ok(status) => {
+            let msg = format!("{prog} failed ({status})");
+            telemetry::log("error", &msg, &[("program", prog)]);
+            span.finish("error");
+            Err(msg)
+        }
+        Err(e) => {
+            let msg = format!("cannot start {prog}: {e}");
+            telemetry::log("error", &msg, &[("program", prog)]);
+            span.finish("error");
+            Err(msg)
+        }
+    }
+}
+
+/// Run a command and capture stdout/stderr, with one local telemetry span.
+pub fn run_output<S: AsRef<OsStr>>(prog: &str, args: &[S]) -> Result<Output, String> {
+    let span = telemetry::Span::new("process.exec")
+        .attr("program", prog)
+        .attr("args.count", args.len().to_string());
+    match Command::new(prog).args(args).output() {
+        Ok(out) => {
+            span.finish(if out.status.success() { "ok" } else { "error" });
+            Ok(out)
+        }
+        Err(e) => {
+            let msg = format!("cannot start {prog}: {e}");
+            telemetry::log("error", &msg, &[("program", prog)]);
+            span.finish("error");
+            Err(msg)
+        }
     }
 }
 

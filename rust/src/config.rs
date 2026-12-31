@@ -77,6 +77,13 @@ pub struct Config {
     /// Queue pause in seconds before each retry.
     #[serde(default = "default_queue_pause_secs")]
     pub queue_pause_secs: u64,
+    /// Write local-only OpenTelemetry-style spans/metrics to telemetry.jsonl.
+    /// Bulker never sends telemetry over the network.
+    #[serde(default = "default_true")]
+    pub telemetry: bool,
+    /// Rotate telemetry.jsonl when it reaches this many bytes.
+    #[serde(default = "default_telemetry_max_bytes")]
+    pub telemetry_max_bytes: u64,
 }
 
 fn default_format() -> String {
@@ -118,6 +125,12 @@ fn default_queue_attempts() -> u32 {
 fn default_queue_pause_secs() -> u64 {
     30
 }
+fn default_true() -> bool {
+    true
+}
+fn default_telemetry_max_bytes() -> u64 {
+    5 * 1024 * 1024
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -144,6 +157,8 @@ impl Default for Config {
             request_delay_ms: default_request_delay_ms(),
             queue_attempts: default_queue_attempts(),
             queue_pause_secs: default_queue_pause_secs(),
+            telemetry: true,
+            telemetry_max_bytes: default_telemetry_max_bytes(),
         }
     }
 }
@@ -172,7 +187,7 @@ impl Config {
     }
 
     pub fn download_dir(&self) -> PathBuf {
-        PathBuf::from(&self.download_dir)
+        expand_path(&self.download_dir)
     }
 
     pub fn add_apple_codec(&self) -> bool {
@@ -192,9 +207,25 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Expand a leading `~`, `~/` or `~\` to the user's home folder.
+/// Relative paths and absolute paths are kept as given.
+pub fn expand_path(raw: &str) -> PathBuf {
+    let text = raw.trim().trim_matches(['"', '\'']);
+    if text.is_empty() {
+        return PathBuf::new();
+    }
+    if text == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(text)
+}
+
 pub fn download_dir_default() -> PathBuf {
     std::env::var_os("BULKER_DOWNLOAD_DIR")
-        .map(PathBuf::from)
+        .map(|p| expand_path(&p.to_string_lossy()))
         .unwrap_or_else(|| home_dir().join("MusicDownloads"))
 }
 
@@ -228,12 +259,24 @@ pub fn gamdl_config_path() -> PathBuf {
 /// Persistent queue: one URL per line, next to config.toml.
 pub fn queue_path() -> PathBuf {
     if let Some(p) = std::env::var_os("BULKER_QUEUE_FILE") {
-        return PathBuf::from(p);
+        return expand_path(&p.to_string_lossy());
     }
+    config_dir().join("queue.txt")
+}
+
+/// Folder that holds config.toml, queue.txt and telemetry.jsonl.
+pub fn config_dir() -> PathBuf {
     config_path()
         .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("queue.txt")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn telemetry_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("BULKER_TELEMETRY_FILE") {
+        return expand_path(&p.to_string_lossy());
+    }
+    config_dir().join("telemetry.jsonl")
 }
 
 /// Browser token accepted by yt-dlp. `chrome:Default` and `firefox:default-release`
@@ -272,5 +315,14 @@ mod tests {
             yaml_value(y, &["wrapper_url"]).as_deref(),
             Some("http://127.0.0.1:8080")
         );
+    }
+
+    #[test]
+    fn expands_tilde_paths() {
+        let home = home_dir();
+        assert_eq!(expand_path("~/Music"), home.join("Music"));
+        assert_eq!(expand_path("~\\Music"), home.join("Music"));
+        assert_eq!(expand_path("relative/dir"), PathBuf::from("relative/dir"));
+        assert_eq!(expand_path("~"), home);
     }
 }

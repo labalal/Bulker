@@ -62,7 +62,7 @@ fetch() {
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "Downloading $ASSET ($VERSION)…"
-fetch "$URL" "$TMP/bulker-rs"
+fetch "$URL" "$TMP/$ASSET"
 if fetch "$URL.sha256" "$TMP/$ASSET.sha256" 2>/dev/null; then
   if have sha256sum; then (cd "$TMP" && sha256sum -c "$ASSET.sha256" >/dev/null)
   elif have shasum; then (cd "$TMP" && shasum -a 256 -c "$ASSET.sha256" >/dev/null)
@@ -72,7 +72,7 @@ else
   echo "warning: no checksum file for $VERSION, skipping verification" >&2
 fi
 mkdir -p "$PREFIX/bin"
-$SUDO install -m 0755 "$TMP/bulker-rs" "$PREFIX/bin/bulker-rs"
+$SUDO install -m 0755 "$TMP/$ASSET" "$PREFIX/bin/bulker-rs"
 echo "Installed: $PREFIX/bin/bulker-rs"
 case ":$PATH:" in
   *":$PREFIX/bin:"*) ;;

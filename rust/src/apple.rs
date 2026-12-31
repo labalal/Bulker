@@ -33,7 +33,7 @@ pub struct Options {
 }
 
 pub fn is_alac(label: &str) -> bool {
-    label.starts_with("alac")
+    label.split(',').any(|tok| tok.trim().starts_with("alac"))
 }
 
 fn gamdl_ready() -> Result<(), String> {
@@ -56,7 +56,7 @@ pub fn download(urls: &[String], cfg: &Config, opts: &Options) -> Result<(), Str
     let dir = opts
         .dir
         .as_deref()
-        .map(PathBuf::from)
+        .map(config::expand_path)
         .unwrap_or_else(|| cfg.download_dir());
     let out = dir.join("apple");
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
@@ -152,6 +152,7 @@ mod tests {
         assert!(is_alac("alac"));
         assert!(is_alac("alac-hires"));
         assert!(is_alac("alac,aac"));
+        assert!(is_alac("aac,alac-hires"));
         assert!(!is_alac("aac"));
     }
 }

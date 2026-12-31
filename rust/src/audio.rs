@@ -5,9 +5,9 @@
 //! a container/codec change: it cannot restore discarded detail. This
 //! module refuses lossy -> FLAC and offers no fake "lossy to hi-res" upscaling.
 
-use crate::util;
+use crate::{telemetry, util};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Instant;
 
 pub fn flac_output_path(path: &Path) -> PathBuf {
     path.with_extension("flac")
@@ -27,8 +27,10 @@ pub fn probe_codec(src: &Path) -> Result<String, String> {
     if !util::which("ffprobe") {
         return Err("ffprobe not found on PATH (install ffmpeg)".into());
     }
-    let out = Command::new("ffprobe")
-        .args([
+    let src_s = src.to_string_lossy();
+    let out = util::run_output(
+        "ffprobe",
+        &[
             "-v",
             "error",
             "-select_streams",
@@ -37,10 +39,10 @@ pub fn probe_codec(src: &Path) -> Result<String, String> {
             "stream=codec_name",
             "-of",
             "default=nw=1:nk=1",
-        ])
-        .arg(src)
-        .output()
-        .map_err(|e| format!("cannot run ffprobe: {e}"))?;
+            src_s.as_ref(),
+        ],
+    )
+    .map_err(|e| format!("cannot run ffprobe: {e}"))?;
     if !out.status.success() {
         return Err("ffprobe could not read the file".into());
     }
@@ -79,31 +81,31 @@ pub fn convert_to_flac(src: &Path, replace: bool) -> Result<PathBuf, String> {
     }
     let src_s = src.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
-    let status = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-y",
-            "-i",
-            &src_s,
-            "-map",
-            "0:a:0",
-            "-map",
-            "0:v?",
-            "-map_metadata",
-            "0",
-            "-c:a",
-            "flac",
-            "-compression_level",
-            "8",
-            "-c:v",
-            "copy",
-            &dest_s,
-        ])
-        .status()
-        .map_err(|e| format!("cannot run ffmpeg: {e}"))?;
-    if !status.success()
+    let args: Vec<String> = [
+        "-v",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        &src_s,
+        "-map",
+        "0:a:0",
+        "-map",
+        "0:v?",
+        "-map_metadata",
+        "0",
+        "-c:a",
+        "flac",
+        "-compression_level",
+        "8",
+        "-c:v",
+        "copy",
+        &dest_s,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    if util::run_inherit("ffmpeg", &args).is_err()
         || !dest.is_file()
         || std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == 0
     {
@@ -133,7 +135,7 @@ pub fn run_convert(args: &[String]) -> i32 {
                 eprintln!("unknown option: {p}");
                 return 2;
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(crate::config::expand_path(p)),
         }
     }
     if paths.is_empty() {
@@ -144,9 +146,11 @@ pub fn run_convert(args: &[String]) -> i32 {
     for p in paths {
         if p.is_dir() {
             for f in util::collect_audio(&p) {
-                if f.extension().is_some_and(|e| {
-                    matches!(e.to_string_lossy().to_lowercase().as_str(), "m4a" | "alac")
-                }) {
+                let ext = f
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if ext != "flac" {
                     files.push(f);
                 }
             }
@@ -157,14 +161,29 @@ pub fn run_convert(args: &[String]) -> i32 {
         }
     }
     if files.is_empty() {
-        println!("No M4A/ALAC files to convert.");
+        println!("No non-FLAC audio files to convert.");
         return 0;
     }
     let mut failed = 0;
     for f in &files {
+        let started = Instant::now();
         match convert_to_flac(f, replace) {
-            Ok(dest) => println!("FLAC: {}", dest.display()),
+            Ok(dest) => {
+                telemetry::metric(
+                    "convert.duration_ms",
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "ms",
+                    &[("status", "ok")],
+                );
+                println!("FLAC: {}", dest.display());
+            }
             Err(e) => {
+                telemetry::metric(
+                    "convert.duration_ms",
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "ms",
+                    &[("status", "error")],
+                );
                 eprintln!("warning: {}: {e}", f.display());
                 failed += 1;
             }

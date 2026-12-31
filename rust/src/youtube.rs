@@ -4,8 +4,6 @@
 
 use crate::config::{self, Config};
 use crate::util;
-use std::path::Path;
-use std::process::{Command, Stdio};
 
 pub const FORMATS: &[&str] = &["opus", "flac", "mp3", "m4a"];
 
@@ -102,9 +100,10 @@ pub fn auth_args(cfg: &Config) -> Vec<String> {
         args.push("--cookies-from-browser".into());
         args.push(cfg.browser.trim().to_string());
     } else if let Some(path) = &cfg.youtube_cookies_file {
-        if !path.trim().is_empty() && Path::new(path).is_file() {
+        let expanded = config::expand_path(path);
+        if !path.trim().is_empty() && expanded.is_file() {
             args.push("--cookies".into());
-            args.push(path.clone());
+            args.push(expanded.to_string_lossy().into_owned());
         }
     }
     if let Some(d) = cfg
@@ -113,7 +112,7 @@ pub fn auth_args(cfg: &Config) -> Vec<String> {
         .filter(|d| !d.trim().is_empty())
     {
         args.push("--plugin-dirs".into());
-        args.push(d.clone());
+        args.push(config::expand_path(d).to_string_lossy().into_owned());
     }
     args
 }
@@ -142,7 +141,7 @@ pub fn download(urls: &[String], cfg: &Config, opts: &Options) -> Result<(), Str
     let dir = opts
         .dir
         .as_deref()
-        .map(std::path::PathBuf::from)
+        .map(config::expand_path)
         .unwrap_or_else(|| cfg.download_dir());
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let template = dir.join("%(uploader)s/%(title)s [%(id)s].%(ext)s");
@@ -243,11 +242,7 @@ pub fn test_auth(cfg: &Config) -> Result<String, String> {
     ];
     args.extend(auth_args(cfg));
     args.push("https://music.youtube.com/watch?v=dQw4w9WgXcQ".into());
-    let out = Command::new("yt-dlp")
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run yt-dlp: {e}"))?;
+    let out = util::run_output("yt-dlp", &args).map_err(|e| format!("cannot run yt-dlp: {e}"))?;
     let title = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !title.is_empty() {
         Ok(title)

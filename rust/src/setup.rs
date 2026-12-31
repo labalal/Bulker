@@ -2,6 +2,7 @@
 
 use crate::apple::{self, CODECS};
 use crate::config::{self, Config, BROWSERS};
+use crate::telemetry;
 use crate::util;
 use crate::wrapper;
 use crate::youtube;
@@ -84,7 +85,7 @@ pub fn run_setup(cfg: &mut Config, path: &std::path::Path) -> Result<(), String>
     let dir_default = cfg.download_dir.clone();
     let dir = util::read_line(&format!("Download folder [{dir_default}]: ")).unwrap_or_default();
     if !dir.is_empty() {
-        cfg.download_dir = dir;
+        cfg.download_dir = config::expand_path(&dir).to_string_lossy().into_owned();
     }
     println!();
 
@@ -187,7 +188,7 @@ pub fn run_setup(cfg: &mut Config, path: &std::path::Path) -> Result<(), String>
     Ok(())
 }
 
-fn apple_walkthrough(cfg: &Config) {
+fn apple_walkthrough(cfg: &mut Config) {
     println!("\nApple lossless walkthrough");
     if !util::which("gamdl") {
         println!("  [missing] gamdl. Install it (external tool):");
@@ -213,7 +214,8 @@ fn apple_walkthrough(cfg: &Config) {
         println!("  Point wrapper_dir at the folder with wrapper-v2's compose file:");
         let dir = util::read_line("  wrapper_dir (Enter to keep current): ").unwrap_or_default();
         if !dir.is_empty() {
-            println!("  Run: bulker-rs config set wrapper_dir \"{dir}\"");
+            cfg.wrapper_dir = Some(config::expand_path(&dir).to_string_lossy().into_owned());
+            println!("  Saved wrapper_dir in config.");
         }
     }
     println!("  Then sign in once (interactive):");
@@ -237,6 +239,7 @@ pub fn run_doctor(cfg: &Config, online: bool) -> i32 {
     let mut check = |ok: bool, required: bool, what: &str, hint: &str| {
         println!("  {} {what}", mark(ok, required));
         if !ok {
+            telemetry::log("warn", "doctor check failed", &[("check", what)]);
             if required {
                 failures += 1;
             }
@@ -362,7 +365,7 @@ pub fn run_doctor(cfg: &Config, online: bool) -> i32 {
     }
 
     if util::which("adb") {
-        let out = std::process::Command::new("adb").arg("devices").output();
+        let out = util::run_output("adb", &["devices"]);
         let count = out
             .ok()
             .map(|o| {
@@ -429,8 +432,14 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
             }
             cfg.youtube_format = v.into();
         }
-        "youtube_cookies_file" => cfg.youtube_cookies_file = nonempty(v),
-        "ytdlp_plugin_dir" => cfg.ytdlp_plugin_dir = nonempty(v),
+        "youtube_cookies_file" => {
+            cfg.youtube_cookies_file =
+                nonempty(v).map(|p| config::expand_path(&p).to_string_lossy().into_owned());
+        }
+        "ytdlp_plugin_dir" => {
+            cfg.ytdlp_plugin_dir =
+                nonempty(v).map(|p| config::expand_path(&p).to_string_lossy().into_owned());
+        }
         "apple_codec" => {
             if !apple::CODECS.contains(&v) {
                 return Err(format!("unknown Apple codec '{v}'"));
@@ -456,12 +465,15 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
             }
             cfg.wrapper_url = v.into();
         }
-        "wrapper_dir" => cfg.wrapper_dir = nonempty(v),
+        "wrapper_dir" => {
+            cfg.wrapper_dir =
+                nonempty(v).map(|p| config::expand_path(&p).to_string_lossy().into_owned());
+        }
         "download_dir" => {
             if v.is_empty() {
                 return Err("download_dir cannot be empty".into());
             }
-            cfg.download_dir = v.into();
+            cfg.download_dir = config::expand_path(v).to_string_lossy().into_owned();
         }
         "adb_device" => cfg.adb_device = nonempty(v),
         "phone_music_dir" => {
@@ -503,13 +515,22 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
         "queue_pause_secs" => {
             cfg.queue_pause_secs = v.parse().map_err(|_| "queue_pause_secs needs an integer")?;
         }
+        "telemetry" => {
+            cfg.telemetry = matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
+        "telemetry_max_bytes" => {
+            cfg.telemetry_max_bytes = v
+                .parse()
+                .map_err(|_| "telemetry_max_bytes needs an integer")?;
+        }
         _ => {
             return Err(
                 "unknown key (browser, youtube_format, youtube_cookies_file, ytdlp_plugin_dir, \
                  apple_codec, apple_priority, apple_to_flac, wrapper_url, wrapper_dir, \
                  download_dir, adb_device, phone_music_dir, use_aria2c, aria2c_connections, \
                  rate_limit_kib, sleep_requests, sleep_interval, retries, retry_sleep, \
-                 request_delay_ms, queue_attempts, queue_pause_secs)"
+                 request_delay_ms, queue_attempts, queue_pause_secs, telemetry, \
+                 telemetry_max_bytes)"
                     .into(),
             )
         }

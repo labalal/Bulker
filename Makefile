@@ -23,7 +23,8 @@ build:
 	$(CARGO) build --release --manifest-path $(MANIFEST)
 
 install: build
-	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/bulker-rs
+	mkdir -p "$(DESTDIR)$(BINDIR)"
+	install -m 755 $(BIN) "$(DESTDIR)$(BINDIR)/bulker-rs"
 	@echo "Installed $(DESTDIR)$(BINDIR)/bulker-rs — run 'bulker-rs doctor' to verify your setup."
 
 uninstall:

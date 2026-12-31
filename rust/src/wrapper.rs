@@ -7,7 +7,6 @@ use crate::util;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 const COMPOSE_FILES: &[&str] = &[
@@ -134,10 +133,10 @@ pub fn session_state(url: &str) -> Option<String> {
 fn compose_file(cfg: &Config) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(dir) = std::env::var_os("BULKER_WRAPPER_DIR") {
-        candidates.push(PathBuf::from(dir));
+        candidates.push(config::expand_path(&dir.to_string_lossy()));
     }
     if let Some(dir) = cfg.wrapper_dir.as_ref().filter(|d| !d.trim().is_empty()) {
-        candidates.push(PathBuf::from(dir));
+        candidates.push(config::expand_path(dir));
     }
     let home = config::home_dir();
     for name in ["wrapper-v2", "wrapper"] {
@@ -162,16 +161,17 @@ fn docker_containers() -> Vec<String> {
     if !util::which("docker") {
         return Vec::new();
     }
-    let out = Command::new("docker")
-        .args([
+    let out = util::run_output(
+        "docker",
+        &[
             "ps",
             "-a",
             "--filter",
             "name=wrapper",
             "--format",
             "{{.Names}}\t{{.Status}}",
-        ])
-        .output();
+        ],
+    );
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -239,12 +239,14 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                 );
                 return 1;
             };
-            let st = Command::new("docker")
-                .args(["compose", "-f"])
-                .arg(&file)
-                .args(["up", "-d"])
-                .status();
-            if !matches!(st, Ok(s) if s.success()) {
+            let args = vec![
+                "compose".to_string(),
+                "-f".to_string(),
+                file.to_string_lossy().into_owned(),
+                "up".to_string(),
+                "-d".to_string(),
+            ];
+            if util::run_inherit("docker", &args).is_err() {
                 eprintln!("docker compose up failed");
                 return 1;
             }
@@ -267,12 +269,13 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                 );
                 return 1;
             };
-            let st = Command::new("docker")
-                .args(["compose", "-f"])
-                .arg(&file)
-                .arg("stop")
-                .status();
-            if matches!(st, Ok(s) if s.success()) {
+            let args = vec![
+                "compose".to_string(),
+                "-f".to_string(),
+                file.to_string_lossy().into_owned(),
+                "stop".to_string(),
+            ];
+            if util::run_inherit("docker", &args).is_ok() {
                 0
             } else {
                 1
@@ -283,12 +286,15 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                 eprintln!("wrapper-v2 compose file not found.");
                 return 1;
             };
-            let st = Command::new("docker")
-                .args(["compose", "-f"])
-                .arg(&file)
-                .args(["logs", "--tail", "100"])
-                .status();
-            if matches!(st, Ok(s) if s.success()) {
+            let args = vec![
+                "compose".to_string(),
+                "-f".to_string(),
+                file.to_string_lossy().into_owned(),
+                "logs".to_string(),
+                "--tail".to_string(),
+                "100".to_string(),
+            ];
+            if util::run_inherit("docker", &args).is_ok() {
                 0
             } else {
                 1

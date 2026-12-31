@@ -8,10 +8,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn devices() -> Result<Vec<(String, String)>, String> {
-    let out = Command::new("adb")
-        .arg("devices")
-        .output()
-        .map_err(|e| format!("adb not runnable: {e}"))?;
+    let out =
+        util::run_output("adb", &["devices"]).map_err(|e| format!("adb not runnable: {e}"))?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .skip(1)
@@ -73,7 +71,7 @@ pub fn run_push(args: &[String], cfg: &Config) -> i32 {
                 eprintln!("unknown option: {other}");
                 return 2;
             }
-            other => dir = Some(PathBuf::from(other)),
+            other => dir = Some(crate::config::expand_path(other)),
         }
     }
     let dir = dir.unwrap_or_else(|| cfg.download_dir());

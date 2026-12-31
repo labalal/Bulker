@@ -19,6 +19,8 @@ library.json
 queue.db
 queue.db-*
 app.log
+telemetry.jsonl
+telemetry.jsonl.1
 temp_workspace/
 Songs_archive/
 downloads/

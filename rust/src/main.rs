@@ -10,6 +10,7 @@ mod engine;
 mod push;
 mod queue;
 mod setup;
+mod telemetry;
 mod util;
 mod wrapper;
 mod youtube;
@@ -43,6 +44,7 @@ usage: bulker-rs [command]\n\n\
   push [options] [DIR]         push downloads to an adb phone\n\
       --device SERIAL  --dest DIR  --dry-run\n\
   config [show|path|set KEY VALUE]\n\
+  telemetry [path|tail [N]|clear]   local OpenTelemetry-style logs (no network)\n\
   menu                         open the menu\n\
   help | --version"
     );
@@ -59,6 +61,49 @@ fn read_urls() -> Vec<String> {
         }
     }
     urls
+}
+
+fn run_telemetry(args: &[String]) -> i32 {
+    match args.first().map(String::as_str).unwrap_or("tail") {
+        "path" => {
+            println!("{}", telemetry::path().display());
+            0
+        }
+        "tail" => {
+            let n = args
+                .get(1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            let lines = telemetry::tail(n);
+            if lines.is_empty() {
+                println!("No telemetry records at {}", telemetry::path().display());
+            } else {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            0
+        }
+        "clear" => match telemetry::clear() {
+            Ok(()) => {
+                println!("Telemetry cleared.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        "-h" | "--help" | "help" => {
+            println!("usage: bulker-rs telemetry [path | tail [N] | clear]");
+            println!("Local only: OpenTelemetry-style span/metric/log JSONL, never sent anywhere.");
+            0
+        }
+        other => {
+            eprintln!("unknown telemetry action '{other}' (path|tail|clear)");
+            2
+        }
+    }
 }
 
 fn run_music(args: &[String]) -> i32 {
@@ -164,8 +209,21 @@ fn run_menu() -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or("menu");
+    let root = if matches!(
+        command,
+        "help" | "-h" | "--help" | "version" | "-V" | "--version"
+    ) {
+        None
+    } else {
+        Some(telemetry::Span::new("cli.command").attr("command", command))
+    };
     if args.is_empty() {
-        std::process::exit(run_menu());
+        let code = run_menu();
+        if let Some(span) = root {
+            span.finish(if code == 0 { "ok" } else { "error" });
+        }
+        std::process::exit(code);
     }
     let code = match args[0].as_str() {
         "menu" => run_menu(),
@@ -190,6 +248,7 @@ fn main() {
             queue::run(&args[1..], &cfg)
         }
         "convert" => audio::run_convert(&args[1..]),
+        "telemetry" => run_telemetry(&args[1..]),
         "wrapper" => {
             let (cfg, _, _) = Config::load();
             wrapper::run(&args[1..], &cfg)
@@ -210,25 +269,27 @@ fn main() {
                     0
                 }
                 "set" => {
-                    let Some(key) = args.get(2) else {
+                    if args.get(2).is_none() {
                         eprintln!("usage: bulker-rs config set KEY VALUE");
-                        std::process::exit(2);
-                    };
-                    let value = args.get(3).map(String::as_str).unwrap_or("");
-                    match setup::set_config(&mut cfg, key, value) {
-                        Ok(()) => match cfg.save(&path) {
-                            Ok(()) => {
-                                println!("saved {} = {value}", key);
-                                0
-                            }
+                        2
+                    } else {
+                        let key = args.get(2).map(String::as_str).unwrap_or("");
+                        let value = args.get(3).map(String::as_str).unwrap_or("");
+                        match setup::set_config(&mut cfg, key, value) {
+                            Ok(()) => match cfg.save(&path) {
+                                Ok(()) => {
+                                    println!("saved {key} = {value}");
+                                    0
+                                }
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    1
+                                }
+                            },
                             Err(e) => {
                                 eprintln!("{e}");
-                                1
+                                2
                             }
-                        },
-                        Err(e) => {
-                            eprintln!("{e}");
-                            2
                         }
                     }
                 }
@@ -252,5 +313,8 @@ fn main() {
             2
         }
     };
+    if let Some(span) = root {
+        span.finish(if code == 0 { "ok" } else { "error" });
+    }
     std::process::exit(code);
 }
