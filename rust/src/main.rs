@@ -41,7 +41,8 @@ usage: bulker-rs [command]\n\n\
   queue add URL... | list | remove N... | clear\n\
   queue run [--attempts N] [--pause SECS] [download options]\n\
   convert [--replace] PATH...  lossless ALAC/M4A/TrueHD -> FLAC (refuses lossy)\n\
-  wrapper [status|start|stop|logs]   control wrapper-v2 (Apple ALAC)\n\
+  wrapper [status|start|stop|logs|auth]   control wrapper-v2 (Apple ALAC)\n\
+      auth                     relogin: Apple ID + 2FA through wrapper-v2 JSON API\n\
   push [options] [DIR]         push downloads to an adb phone\n\
       --device SERIAL  --dest DIR  --dry-run\n\
   config [show|path|set KEY VALUE]\n\
@@ -203,12 +204,15 @@ fn run_menu() -> i32 {
             }
             Some("4") => {
                 wrapper::print_status(&cfg);
-                let action = util::read_line("start (s), stop (x), logs (l), Enter to go back: ")
-                    .unwrap_or_default();
+                let action = util::read_line(
+                    "start (s), stop (x), logs (l), relogin (a), Enter to go back: ",
+                )
+                .unwrap_or_default();
                 let cmd = match action.as_str() {
                     "s" => Some("start"),
                     "x" => Some("stop"),
                     "l" => Some("logs"),
+                    "a" => Some("auth"),
                     _ => None,
                 };
                 if let Some(c) = cmd {

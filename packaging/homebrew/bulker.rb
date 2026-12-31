@@ -2,19 +2,19 @@
 # Canonical tap: https://github.com/labalal/homebrew-bulker
 #   brew tap labalal/bulker && brew install bulker
 #
-# After pushing tag v1.3.0 and the release workflow finishes, replace the two
+# After pushing tag v1.3.0-alpha and the release workflow finishes, replace the two
 # sha256 values with the uploaded .sha256 files before pushing the tap.
 class Bulker < Formula
   desc "Music downloader wrapper: yt-dlp, gamdl + wrapper-v2, FLAC, adb push"
   homepage "https://github.com/labalal/Bulker"
-  version "1.3.0"
+  version "1.3.0-alpha"
   license "MIT"
 
   if OS.mac? && Hardware::CPU.arm?
-    url "https://github.com/labalal/Bulker/releases/download/v1.3.0/bulker-rs-macos-arm64"
+    url "https://github.com/labalal/Bulker/releases/download/v1.3.0-alpha/bulker-rs-macos-arm64"
     sha256 "UPDATE_WITH_MACOS_RELEASE_SHA256"
   elsif OS.linux? && Hardware::CPU.intel?
-    url "https://github.com/labalal/Bulker/releases/download/v1.3.0/bulker-rs-linux-x86_64"
+    url "https://github.com/labalal/Bulker/releases/download/v1.3.0-alpha/bulker-rs-linux-x86_64"
     sha256 "UPDATE_WITH_LINUX_RELEASE_SHA256"
   else
     odie "No prebuilt Bulker binary for this OS/arch — build from source: https://github.com/labalal/Bulker#install"

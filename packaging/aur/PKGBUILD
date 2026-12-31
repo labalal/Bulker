@@ -5,14 +5,15 @@
 #   git clone ssh://aur@aur.archlinux.org/bulker.git   # first clone may fail until first push
 #   # or use the GitHub mirror: https://github.com/labalal/aur-bulker
 #   makepkg --printsrcinfo > .SRCINFO
-#   git add PKGBUILD .SRCINFO && git commit -m "Update to 1.3.0"
+#   git add PKGBUILD .SRCINFO && git commit -m "Update to 1.3.0alpha"
 #   git push aur HEAD:master
 #
 # AUR hosts PKGBUILDs only, not binaries. Binary-only releases belong in a
 # separate `bulker-bin` package, but this package builds from the tagged
-# source archive. Replace SKIP with `updpkgsums` output after tagging v1.3.0.
+# source archive. Replace SKIP with `updpkgsums` output after tagging v1.3.0-alpha.
 pkgname=bulker
-pkgver=1.3.0
+_tag="v1.3.0-alpha"
+pkgver=1.3.0alpha
 pkgrel=1
 pkgdesc="Cross-platform music downloader wrapper: yt-dlp, gamdl + wrapper-v2, FLAC, adb push"
 arch=('x86_64' 'aarch64')
@@ -23,7 +24,7 @@ makedepends=('cargo')
 optdepends=('aria2: faster multi-connection downloads'
             'gamdl: Apple Music downloads (install via uv/pipx, external tool)'
             'android-tools: push music to an Android phone')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/$_tag.tar.gz")
 sha256sums=('SKIP')
 
 build() {

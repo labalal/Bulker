@@ -66,6 +66,28 @@ pub fn read_line(prompt: &str) -> Option<String> {
     }
 }
 
+/// Read a secret without echoing it on Unix terminals. The value is never logged.
+pub fn read_secret(prompt: &str) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() && which("stty") {
+            let _ = Command::new("stty").arg("-echo").status();
+            print!("{prompt}");
+            let _ = std::io::stdout().flush();
+            let mut s = String::new();
+            let read = std::io::stdin().lock().read_line(&mut s);
+            let _ = Command::new("stty").arg("echo").status();
+            println!();
+            return match read {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(s.trim_end_matches(['\r', '\n']).to_string()),
+            };
+        }
+    }
+    read_line(prompt)
+}
+
 pub fn ask_yes(prompt: &str) -> bool {
     matches!(
         read_line(&format!("{prompt} [y/N] ")).as_deref(),

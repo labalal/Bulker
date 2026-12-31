@@ -1,6 +1,6 @@
 [package]
 name = "bulker-rs"
-version = "1.3.0"
+version = "1.3.0-alpha"
 edition = "2021"
 description = "Cross-platform music downloader wrapper: yt-dlp browser cookies, gamdl + wrapper-v2, ALAC to FLAC"
 license = "MIT"

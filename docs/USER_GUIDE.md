@@ -80,11 +80,14 @@ Lossless** need wrapper-v2.
 6. Sign in through the wrapper:
 
    ```sh
-   gamdl auth
+   bulker-rs wrapper auth
    ```
 
-   Choose wrapper auth and finish Apple ID + 2FA.
-7. Confirm the session is `logged_in`:
+   This is a small JSON client for wrapper-v2: enter Apple ID email and
+   password, then the 6-digit 2FA code when asked. Bulker does not save the
+   password. If a 2FA challenge is already pending, `wrapper auth` resumes it.
+   In the menu, option 4 shows wrapper status; press `a` to relogin.
+7. Confirm the session is `authenticated`:
 
    ```sh
    bulker-rs wrapper status
@@ -219,8 +222,8 @@ bulker-rs config set KEY VALUE
 | `yt-dlp` missing | install yt-dlp and re-run `bulker-rs doctor` |
 | YouTube is low bitrate | sign in to YouTube Music in the chosen browser; run `bulker-rs doctor --online`; use `--format opus` |
 | Browser cookies fail | close the browser or use a profile: `bulker-rs config set browser "chrome:Default"` |
-| Apple ALAC fails with licence error | wrapper-v2 not running or not logged in; `bulker-rs wrapper status`, `gamdl auth` |
-| wrapper `logged_out` | run `gamdl auth`, choose wrapper auth, finish 2FA |
+| Apple ALAC fails with licence error | wrapper-v2 not running or not logged in; `bulker-rs wrapper status`, `bulker-rs wrapper auth` |
+| wrapper `logged_out` | run `bulker-rs wrapper auth`, enter Apple ID + password + 2FA |
 | Apple lossless still silent in player | player lacks ALAC decoder; `bulker-rs convert --replace file.m4a` |
 | `convert` refuses file | source is lossy; download lossless from Apple instead |
 | Queue stopped | network or auth issue; fix, then `bulker-rs queue run` |

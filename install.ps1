@@ -2,9 +2,9 @@
 # installs to %LOCALAPPDATA%\Bulker\bin and adds it to the user PATH.
 #
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.3.0
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.3.0-alpha
 param(
-    [string]$Version = "v1.3.0",
+    [string]$Version = "v1.3.0-alpha",
     [string]$Repo = "labalal/Bulker",
     [switch]$NoPath
 )

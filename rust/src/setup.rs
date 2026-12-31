@@ -183,7 +183,7 @@ pub fn run_setup(cfg: &mut Config, path: &std::path::Path) -> Result<(), String>
     println!("  2. Run: bulker-rs doctor");
     println!("  3. Run: bulker-rs music \"<url>\"");
     println!(
-        "  Apple lossless also needs: gamdl auth (choose wrapper) + `bulker-rs wrapper start`"
+        "  Apple lossless also needs: `bulker-rs wrapper start` + `bulker-rs wrapper auth` (Apple ID + 2FA)"
     );
     Ok(())
 }
@@ -219,8 +219,8 @@ fn apple_walkthrough(cfg: &mut Config) {
         }
     }
     println!("  Then sign in once (interactive):");
-    println!("    gamdl auth");
-    println!("    # choose wrapper auth and complete Apple ID + 2FA");
+    println!("    bulker-rs wrapper auth");
+    println!("    # Apple ID + 2FA through wrapper-v2 (or run `gamdl auth`)");
     println!("  Do not delete the wrapper volume: it holds your Apple session.");
 }
 
@@ -318,7 +318,7 @@ pub fn run_doctor(cfg: &Config, online: bool) -> i32 {
             wrapper::gamdl_token_or_wrapper_configured(),
             false,
             "gamdl auth config",
-            "run `gamdl auth` once",
+            "run `bulker-rs wrapper auth` once",
         );
         let alac = cfg.add_apple_codec();
         if alac {
@@ -327,7 +327,7 @@ pub fn run_doctor(cfg: &Config, online: bool) -> i32 {
                 false,
                 "wrapper-v2 configured in gamdl config",
                 &format!(
-                    "add wrapper_url to {} (set by gamdl auth wrapper)",
+                    "add wrapper_url to {} (or run `bulker-rs wrapper auth`)",
                     config::gamdl_config_path().display()
                 ),
             );
@@ -356,7 +356,7 @@ pub fn run_doctor(cfg: &Config, online: bool) -> i32 {
         match wrapper::session_state(&endpoint) {
             Some(s) if s == "logged_out" => {
                 println!(
-                    "  [WARN] wrapper Apple session is logged_out — run `gamdl auth` and sign in"
+                    "  [WARN] wrapper Apple session is logged_out — run `bulker-rs wrapper auth` and sign in"
                 );
             }
             Some(s) => println!("  [PASS] wrapper Apple session: {s}"),

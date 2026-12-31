@@ -14,7 +14,7 @@
         let
           bulker = pkgs.rustPlatform.buildRustPackage {
             pname = "bulker";
-            version = "1.3.0";
+            version = "1.3.0-alpha";
             src = ./.;
             cargoRoot = "rust";
             cargoDeps = pkgs.rustPlatform.importCargoLock {

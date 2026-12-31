@@ -66,7 +66,7 @@ nix develop                  # dev shell with Rust, yt-dlp, ffmpeg, aria2
 
 ### Arch Linux (AUR)
 
-`packaging/aur/PKGBUILD` builds version 1.3.0 from the tagged source archive.
+`packaging/aur/PKGBUILD` builds version 1.3.0-alpha from the tagged source archive.
 See [docs/RELEASING.md](docs/RELEASING.md) for publishing steps.
 
 ### macOS (Homebrew tap)
@@ -115,6 +115,7 @@ bulker-rs convert --replace FILE_OR_FOLDER   # lossless ALAC/M4A/TrueHD -> FLAC
 
 bulker-rs wrapper status          # wrapper-v2 endpoint, session, containers
 bulker-rs wrapper start           # docker compose up -d
+bulker-rs wrapper auth            # relogin: Apple ID + 2FA through wrapper-v2
 bulker-rs wrapper stop            # stops only; keeps Apple session volume
 
 bulker-rs push --dry-run          # optional adb push

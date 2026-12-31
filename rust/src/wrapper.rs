@@ -4,7 +4,7 @@
 
 use crate::config::{self, Config};
 use crate::util;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -89,13 +89,44 @@ pub fn tcp_up(url: &str) -> bool {
     connect(&host, port, Duration::from_millis(800)).is_some()
 }
 
-fn http_get(url: &str, path: &str) -> Option<String> {
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+fn parse_http_response(raw: &str) -> Option<HttpReply> {
+    let status = raw
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u16>()
+        .ok()?;
+    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    Some(HttpReply { status, body })
+}
+
+fn http_request(
+    url: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Option<HttpReply> {
     let (host, port) = host_port(url)?;
-    let mut stream = connect(&host, port, Duration::from_millis(800))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
-    let request =
-        format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    let mut stream = connect(&host, port, Duration::from_millis(1200))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let mut request =
+        format!("{method} {path} HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n");
+    if let Some(b) = body {
+        request.push_str("Content-Type: application/json\r\n");
+        request.push_str(&format!("Content-Length: {}\r\n", b.len()));
+    }
+    request.push_str("\r\n");
     stream.write_all(request.as_bytes()).ok()?;
+    if let Some(b) = body {
+        stream.write_all(b.as_bytes()).ok()?;
+    }
     let mut raw = String::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -103,14 +134,53 @@ fn http_get(url: &str, path: &str) -> Option<String> {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 raw.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if raw.len() > 32_768 {
+                if raw.len() > 65_536 {
                     break;
                 }
             }
         }
     }
-    let body = raw.split("\r\n\r\n").nth(1).unwrap_or(&raw);
-    Some(body.to_string())
+    parse_http_response(&raw)
+}
+
+fn http_get(url: &str, path: &str) -> Option<String> {
+    http_request(url, "GET", path, None, Duration::from_millis(1200)).map(|r| r.body)
+}
+
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn describe_api_error(body: &str) -> String {
+    let code = json_string_field(body, "code").unwrap_or_else(|| "request_failed".into());
+    let reason = match code.as_str() {
+        "worker_busy" => {
+            "wrapper worker is busy; a login or 2FA challenge is already running. Finish it or wait."
+        }
+        "authentication_failed" => "Apple rejected the Apple ID, password, or 2FA code.",
+        "invalid_auth_code" => "The 2FA code must be exactly 6 digits.",
+        "invalid_challenge" | "no_pending_challenge" => {
+            "The 2FA challenge is missing or expired. Run `bulker-rs wrapper auth` again."
+        }
+        "invalid_params" => "wrapper rejected the login fields.",
+        "session_expired" | "authentication_required" => {
+            "The Apple session expired. Run `bulker-rs wrapper auth` again."
+        }
+        _ => "wrapper-v2 request failed.",
+    };
+    format!("{reason} ({code})")
 }
 
 fn json_string_field(body: &str, field: &str) -> Option<String> {
@@ -200,12 +270,18 @@ pub fn print_status(cfg: &Config) {
         }
     }
     if up {
-        match session_state(&url) {
-            Some(s) if s == "logged_out" => {
-                println!("  [WARN] Apple session: logged_out — run `gamdl auth` and sign in through the wrapper (needed for ALAC)")
+        if pending_challenge(&url).is_some() {
+            // While a challenge is pending the single native worker is
+            // blocked waiting for the code, so /session replies worker_busy.
+            println!("  [WARN] Apple session: 2FA login pending — run `bulker-rs wrapper auth` and enter the 6-digit code");
+        } else {
+            match session_state(&url) {
+                Some(s) if s == "logged_out" => {
+                    println!("  [WARN] Apple session: logged_out — run `bulker-rs wrapper auth` (or `gamdl auth`) and sign in through the wrapper (needed for ALAC)")
+                }
+                Some(s) => println!("  [PASS] Apple session: {s}"),
+                None => println!("  Apple session: unknown (no /session response)"),
             }
-            Some(s) => println!("  [PASS] Apple session: {s}"),
-            None => println!("  Apple session: unknown (no /session response)"),
         }
     }
     let containers = docker_containers();
@@ -222,6 +298,160 @@ pub fn print_status(cfg: &Config) {
     }
     if let Some(f) = compose_file(cfg) {
         println!("  compose: {}", f.display());
+    }
+}
+
+fn pending_challenge(url: &str) -> Option<String> {
+    let reply = http_request(
+        url,
+        "GET",
+        "/session/challenge",
+        None,
+        Duration::from_millis(1500),
+    )?;
+    if reply.status == 202 {
+        json_string_field(&reply.body, "challenge_id")
+    } else {
+        None
+    }
+}
+
+fn complete_challenge(url: &str, challenge_id: &str) -> i32 {
+    println!("Apple 2FA challenge is pending.");
+    loop {
+        let code = util::read_line("6-digit 2FA code (empty cancels): ").unwrap_or_default();
+        let code = code.trim();
+        if code.is_empty() {
+            let body = format!(
+                "{{\"challenge_id\":\"{}\",\"code\":\"\"}}",
+                json_escape(challenge_id)
+            );
+            let _ = http_request(
+                url,
+                "POST",
+                "/session/challenge",
+                Some(&body),
+                Duration::from_secs(30),
+            );
+            println!("Login cancelled.");
+            return 1;
+        }
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            println!("Enter exactly 6 digits.");
+            continue;
+        }
+        let body = format!(
+            "{{\"challenge_id\":\"{}\",\"code\":\"{}\"}}",
+            json_escape(challenge_id),
+            json_escape(code)
+        );
+        let Some(reply) = http_request(
+            url,
+            "POST",
+            "/session/challenge",
+            Some(&body),
+            Duration::from_secs(90),
+        ) else {
+            eprintln!("wrapper-v2 did not answer while submitting 2FA.");
+            return 1;
+        };
+        match reply.status {
+            200 => {
+                println!("[PASS] Apple session: authenticated");
+                return 0;
+            }
+            400 => {
+                let msg = describe_api_error(&reply.body);
+                eprintln!("{msg}");
+                if msg.contains("invalid_auth_code") {
+                    continue;
+                }
+                return 1;
+            }
+            _ => {
+                eprintln!("Login failed: {}", describe_api_error(&reply.body));
+                return 1;
+            }
+        }
+    }
+}
+
+fn relogin(cfg: &Config) -> i32 {
+    let url = endpoint_url(cfg);
+    if !tcp_up(&url) {
+        eprintln!(
+            "wrapper-v2 is not reachable at {url}. Start it with `bulker-rs wrapper start` first."
+        );
+        return 1;
+    }
+    if !std::io::stdin().is_terminal() {
+        eprintln!("wrapper auth needs an interactive terminal for the Apple ID and 2FA prompt.");
+        return 1;
+    }
+    if let Some(id) = pending_challenge(&url) {
+        println!("Finishing the pending wrapper-v2 login.");
+        return complete_challenge(&url, &id);
+    }
+    match session_state(&url).as_deref() {
+        Some("authenticated") => {
+            if !util::ask_yes("Apple session is authenticated. Start a new login?") {
+                println!("[PASS] Apple session: authenticated");
+                return 0;
+            }
+        }
+        Some("logged_out") | None => {}
+        Some(other) => println!("Apple session: {other}"),
+    }
+    let username = match util::read_line("Apple ID email: ") {
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => {
+            eprintln!("Cancelled.");
+            return 1;
+        }
+    };
+    let password = match util::read_secret("Apple ID password: ") {
+        Some(v) if !v.is_empty() => v,
+        _ => {
+            eprintln!("Cancelled.");
+            return 1;
+        }
+    };
+    println!("Signing in through wrapper-v2. The password is not saved by Bulker.");
+    let body = format!(
+        "{{\"username\":\"{}\",\"password\":\"{}\"}}",
+        json_escape(&username),
+        json_escape(&password)
+    );
+    let reply = http_request(
+        &url,
+        "POST",
+        "/session/login",
+        Some(&body),
+        Duration::from_secs(30),
+    );
+    drop(body);
+    drop(password);
+    let Some(reply) = reply else {
+        eprintln!("wrapper-v2 did not answer at {url}.");
+        return 1;
+    };
+    match reply.status {
+        200 => {
+            println!("[PASS] Apple session: authenticated");
+            println!("gamdl can now use wrapper-v2 for Apple Music ALAC.");
+            0
+        }
+        202 => match json_string_field(&reply.body, "challenge_id") {
+            Some(id) => complete_challenge(&url, &id),
+            None => {
+                eprintln!("wrapper-v2 asked for 2FA but sent no challenge id.");
+                1
+            }
+        },
+        _ => {
+            eprintln!("Login failed: {}", describe_api_error(&reply.body));
+            1
+        }
     }
 }
 
@@ -300,12 +530,16 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                 1
             }
         }
+        "auth" | "login" | "relogin" => relogin(cfg),
         "-h" | "--help" | "help" => {
-            println!("usage: bulker-rs wrapper [status|start|stop|logs]");
+            println!("usage: bulker-rs wrapper [status|start|stop|logs|auth]");
+            println!(
+                "  auth (aliases: login, relogin)  Apple ID + 2FA JSON login through wrapper-v2"
+            );
             0
         }
         other => {
-            eprintln!("unknown wrapper action '{other}' (status|start|stop|logs)");
+            eprintln!("unknown wrapper action '{other}' (status|start|stop|logs|auth)");
             2
         }
     }
@@ -359,5 +593,23 @@ mod tests {
             json_string_field(body, "state").as_deref(),
             Some("logged_in")
         );
+    }
+
+    #[test]
+    fn escapes_login_json() {
+        assert_eq!(json_escape("a\"b\\c\n"), "a\\\"b\\\\c\\n");
+    }
+
+    #[test]
+    fn parses_wrapper_http_status_and_error() {
+        let raw = "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\n\r\n{\"challenge_id\":\"1\",\"kind\":\"two_factor\",\"status\":\"challenge\"}";
+        let reply = parse_http_response(raw).unwrap();
+        assert_eq!(reply.status, 202);
+        assert_eq!(
+            json_string_field(&reply.body, "challenge_id").as_deref(),
+            Some("1")
+        );
+        let err = describe_api_error(r#"{"error":{"code":"worker_busy"}}"#);
+        assert!(err.contains("worker_busy"));
     }
 }

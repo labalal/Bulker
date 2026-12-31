@@ -48,7 +48,7 @@ bulker-rs (no args) or setup
   -> choose download folder and YouTube format
   -> choose Apple quality (AAC ... Hi-Res Lossless)
   -> if ALAC/Hi-Res: wrapper walkthrough
-       docker check -> wrapper start -> gamdl auth (wrapper login)
+       docker check -> wrapper start -> wrapper auth (Apple ID + 2FA)
   -> choose aria2c + connection count (default 16)
   -> save config.toml
   -> doctor

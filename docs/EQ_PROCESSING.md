@@ -175,6 +175,21 @@ ship its own ALAC decoder.
 - Other open-source Android players with built-in FFmpeg decoders (for
   example Auxio with its FFmpeg extension) can play ALAC directly.
 
+### Relogin to wrapper-v2
+
+If `wrapper status` shows `logged_out`, ALAC downloads fail with HTTP 502.
+Run:
+
+```sh
+bulker-rs wrapper auth
+```
+
+This uses the wrapper-v2 JSON login API. Enter Apple ID email and password,
+then the 6-digit 2FA code when asked. Bulker does not save the password. If a
+2FA challenge is already pending, it resumes that challenge. In the menu, open
+option 4 (Wrapper-v2) and press `a`. Never run `docker compose down -v`: it
+deletes the saved session volume.
+
 ### TUI theme colors
 
 Bulker's terminal menu has two built-in palettes:

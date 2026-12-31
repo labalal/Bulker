@@ -62,8 +62,8 @@ to touch `dev` yet.
 3. Tag and push:
 
    ```sh
-   git tag v1.3.0
-   git push origin main v1.3.0
+   git tag v1.3.0-alpha
+   git push origin main v1.3.0-alpha
    git push codeberg main
    ```
 
@@ -79,7 +79,7 @@ to touch `dev` yet.
   packaging rules.
 - Do not bundle Apple proprietary packages, wrapper-v2 images, DRM code, or
   user credentials.
-- After tagging `v1.3.0`, run `updpkgsums` in the AUR repo to replace `SKIP`,
+- After tagging `v1.3.0-alpha`, run `updpkgsums` in the AUR repo to replace `SKIP`,
   regenerate `.SRCINFO`:
 
   ```sh
@@ -95,7 +95,7 @@ to touch `dev` yet.
   cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO bulker/
   cd bulker
   git add PKGBUILD .SRCINFO
-  git commit -m "Initial import: bulker 1.3.0"
+  git commit -m "Initial import: bulker 1.3.0alpha"
   git push origin master
   ```
 
