@@ -49,7 +49,53 @@ enum Screen {
     Queue,
     Wrapper,
     Convert,
+    Settings,
 }
+
+// Settings screen: ported from `feature/provider-settings-tabs`
+// (settings.rs — Apple/YouTube/General tabs), mapped to dev's TOML config
+// keys via `setup::set_config` instead of the old branch's `.env` keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingTab {
+    Apple,
+    YouTube,
+    General,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingKind {
+    Choice,
+    Bool,
+    Text,
+}
+
+struct SettingField {
+    key: &'static str,
+    label: &'static str,
+    kind: SettingKind,
+}
+
+const APPLE_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "apple_codec", label: "Default codec", kind: SettingKind::Choice },
+    SettingField { key: "apple_priority", label: "Codec priority", kind: SettingKind::Text },
+    SettingField { key: "apple_to_flac", label: "ALAC to FLAC", kind: SettingKind::Bool },
+    SettingField { key: "wrapper_url", label: "wrapper-v2 URL", kind: SettingKind::Text },
+    SettingField { key: "wrapper_dir", label: "wrapper-v2 dir", kind: SettingKind::Text },
+];
+const YOUTUBE_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "browser", label: "Browser cookies", kind: SettingKind::Choice },
+    SettingField { key: "youtube_format", label: "Audio format", kind: SettingKind::Choice },
+    SettingField { key: "youtube_cookies_file", label: "cookies.txt", kind: SettingKind::Text },
+    SettingField { key: "ytdlp_plugin_dir", label: "yt-dlp plugins", kind: SettingKind::Text },
+];
+const GENERAL_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "download_dir", label: "Download dir", kind: SettingKind::Text },
+    SettingField { key: "theme", label: "Theme", kind: SettingKind::Choice },
+    SettingField { key: "use_aria2c", label: "Use aria2c", kind: SettingKind::Bool },
+    SettingField { key: "aria2c_connections", label: "aria2c conns", kind: SettingKind::Text },
+    SettingField { key: "adb_device", label: "adb device", kind: SettingKind::Text },
+    SettingField { key: "phone_music_dir", label: "Phone music dir", kind: SettingKind::Text },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DlFocus {
@@ -89,6 +135,7 @@ const MENU: &[(&str, &str)] = &[
     ("Convert", "lossless ALAC/M4A to FLAC"),
     ("Wrapper-v2", "Apple ALAC / Hi-Res Lossless"),
     ("Login", "YouTube cookies / Apple Music"),
+    ("Settings", "provider & general config (config.toml)"),
     ("Doctor", "check tools and auth"),
     ("Setup", "guided setup"),
     ("Theme", "cycle terminal palette"),
@@ -119,6 +166,10 @@ pub struct App {
     queue_add_focus: bool,
     // Convert
     convert_area: TextArea<'static>,
+    // Settings
+    settings_tab: SettingTab,
+    settings_idx: usize,
+    settings_edit_area: Option<TextArea<'static>>,
     help: bool,
     pending: Option<Blocking>,
     message: String,
@@ -175,6 +226,9 @@ impl App {
             queue_add_focus: false,
             queue_add_area: make_area("", "https://… (Enter adds)"),
             convert_area: make_area("", "~/MusicDownloads/apple/song.m4a"),
+            settings_tab: SettingTab::Apple,
+            settings_idx: 0,
+            settings_edit_area: None,
             help: false,
             pending: None,
             message: String::new(),
@@ -243,6 +297,7 @@ impl App {
             Screen::Queue => self.on_queue_key(key),
             Screen::Wrapper => self.on_wrapper_key(key),
             Screen::Convert => self.on_convert_key(key),
+            Screen::Settings => self.on_settings_key(key),
         }
     }
 
@@ -253,6 +308,7 @@ impl App {
             Screen::Download => self.download_focus == DlFocus::Urls,
             Screen::Queue => self.queue_add_focus,
             Screen::Convert => true,
+            Screen::Settings => self.settings_edit_area.is_some(),
             _ => false,
         }
     }
@@ -284,9 +340,10 @@ impl App {
                         self.screen = Screen::Login;
                         Flow::Continue
                     }
-                    5 => Flow::External(External::Doctor),
-                    6 => Flow::External(External::Setup),
-                    7 => { self.cycle_theme(); Flow::Continue }
+                    5 => { self.screen = Screen::Settings; Flow::Continue }
+                    6 => Flow::External(External::Doctor),
+                    7 => Flow::External(External::Setup),
+                    8 => { self.cycle_theme(); Flow::Continue }
                     _ => Flow::Quit,
                 }
             }
@@ -631,6 +688,147 @@ impl App {
         }
     }
 
+    // ---- settings (ported from feature/provider-settings-tabs) ----
+
+    fn setting_fields(tab: SettingTab) -> &'static [SettingField] {
+        match tab {
+            SettingTab::Apple => APPLE_SETTING_FIELDS,
+            SettingTab::YouTube => YOUTUBE_SETTING_FIELDS,
+            SettingTab::General => GENERAL_SETTING_FIELDS,
+        }
+    }
+
+    fn setting_value(&self, key: &str) -> String {
+        let opt = |o: &Option<String>| o.clone().unwrap_or_default();
+        match key {
+            "browser" => self.cfg.browser.clone(),
+            "youtube_format" => self.cfg.youtube_format.clone(),
+            "youtube_cookies_file" => opt(&self.cfg.youtube_cookies_file),
+            "ytdlp_plugin_dir" => opt(&self.cfg.ytdlp_plugin_dir),
+            "apple_codec" => self.cfg.apple_codec.clone(),
+            "apple_priority" => opt(&self.cfg.apple_priority),
+            "apple_to_flac" => self.cfg.apple_to_flac.to_string(),
+            "wrapper_url" => self.cfg.wrapper_url.clone(),
+            "wrapper_dir" => opt(&self.cfg.wrapper_dir),
+            "download_dir" => self.cfg.download_dir.clone(),
+            "theme" => self.cfg.theme.clone(),
+            "use_aria2c" => self.cfg.use_aria2c.to_string(),
+            "aria2c_connections" => self.cfg.aria2c_connections.to_string(),
+            "adb_device" => opt(&self.cfg.adb_device),
+            "phone_music_dir" => self.cfg.phone_music_dir.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn setting_choices(key: &str) -> Vec<String> {
+        match key {
+            "browser" => {
+                let mut v = vec![String::new()];
+                v.extend(BROWSERS.iter().map(|b| b.to_string()));
+                v
+            }
+            "apple_codec" => crate::apple::CODECS.iter().map(|s| s.to_string()).collect(),
+            "youtube_format" => YT_FORMATS.iter().map(|s| s.to_string()).collect(),
+            "theme" => ["auto", "apple", "youtube"].iter().map(|s| s.to_string()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &str) {
+        match setup::set_config(&mut self.cfg, key, value) {
+            Ok(()) => match self.cfg.save(&self.path) {
+                Ok(()) => self.set_msg(
+                    format!("Saved {key} = {}", if value.is_empty() { "(unset)" } else { value }),
+                    false,
+                ),
+                Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
+            },
+            Err(e) => self.set_msg(format!("{key}: {e}"), true),
+        }
+    }
+
+    fn setting_cycle(&mut self, dir: i32) {
+        let fields = Self::setting_fields(self.settings_tab);
+        let Some(field) = fields.get(self.settings_idx) else { return };
+        let (key, kind) = (field.key, field.kind);
+        match kind {
+            SettingKind::Bool => {
+                let cur = self.setting_value(key) == "true";
+                self.apply_setting(key, if cur { "false" } else { "true" });
+            }
+            SettingKind::Choice => {
+                let opts = Self::setting_choices(key);
+                if opts.is_empty() {
+                    return;
+                }
+                let cur = self.setting_value(key);
+                let idx = opts.iter().position(|o| o == &cur).unwrap_or(0) as i32;
+                let next = (idx + dir).rem_euclid(opts.len() as i32) as usize;
+                self.apply_setting(key, &opts[next].clone());
+            }
+            SettingKind::Text => {}
+        }
+    }
+
+    fn on_settings_key(&mut self, key: KeyEvent) -> Flow {
+        if self.settings_edit_area.is_some() {
+            match key.code {
+                KeyCode::Esc => self.settings_edit_area = None,
+                KeyCode::Enter => {
+                    let area = self.settings_edit_area.take().expect("editing");
+                    let value = area_line(&area);
+                    let fields = Self::setting_fields(self.settings_tab);
+                    if let Some(f) = fields.get(self.settings_idx) {
+                        self.apply_setting(f.key, value.trim());
+                    }
+                }
+                _ => {
+                    if let Some(area) = self.settings_edit_area.as_mut() {
+                        area.input(key);
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
+        let fields = Self::setting_fields(self.settings_tab);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Tab | KeyCode::Char('>') => {
+                self.settings_tab = match self.settings_tab {
+                    SettingTab::Apple => SettingTab::YouTube,
+                    SettingTab::YouTube => SettingTab::General,
+                    SettingTab::General => SettingTab::Apple,
+                };
+                self.settings_idx = 0;
+            }
+            KeyCode::Char('a') => { self.settings_tab = SettingTab::Apple; self.settings_idx = 0; }
+            KeyCode::Char('y') => { self.settings_tab = SettingTab::YouTube; self.settings_idx = 0; }
+            KeyCode::Char('g') => { self.settings_tab = SettingTab::General; self.settings_idx = 0; }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.settings_idx = (self.settings_idx + 1) % fields.len();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.settings_idx = (self.settings_idx + fields.len() - 1) % fields.len();
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.setting_cycle(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => self.setting_cycle(1),
+            KeyCode::Enter => {
+                match fields.get(self.settings_idx).map(|f| f.kind) {
+                    Some(SettingKind::Text) => {
+                        let f = &fields[self.settings_idx];
+                        let cur = self.setting_value(f.key);
+                        self.settings_edit_area =
+                            Some(make_area(&cur, "value (empty clears optional settings)"));
+                    }
+                    Some(_) => self.setting_cycle(1),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
     // ------------------------------------------------------------- render
 
     fn block(&self, title: &str) -> Block<'static> {
@@ -655,6 +853,7 @@ impl App {
             Screen::Queue => self.draw_queue(frame, chunks[0], &pal),
             Screen::Wrapper => self.draw_wrapper(frame, chunks[0], &pal),
             Screen::Convert => self.draw_convert(frame, chunks[0]),
+            Screen::Settings => self.draw_settings(frame, chunks[0], &pal),
         }
         let footer = match self.screen {
             Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
@@ -663,6 +862,7 @@ impl App {
             Screen::Queue => "j/k select · a add · d remove · c clear · r run · Esc back",
             Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
             Screen::Convert => "Enter convert · Esc back",
+            Screen::Settings => "j/k field · ←→/Space change · Enter edit/cycle · Tab or a/y/g tabs · ? help · Esc back",
         };
         frame.render_widget(
             Paragraph::new(footer).style(Style::default().fg(rgb(pal.dim))),
@@ -1061,6 +1261,87 @@ impl App {
         );
     }
 
+    fn draw_settings(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let editing = self.settings_edit_area.is_some();
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(0),
+                Constraint::Length(if editing { 5 } else { 0 }),
+            ])
+            .split(area);
+        let tab_span = |active: bool, label: &str| {
+            Span::styled(
+                format!("{} {label}", if active { "◆" } else { "○" }),
+                if active { focus_style(pal) } else { dim_style(pal) },
+            )
+        };
+        let tabs = Line::from(vec![
+            tab_span(self.settings_tab == SettingTab::Apple, "Apple Music (a)"),
+            Span::raw("   "),
+            tab_span(self.settings_tab == SettingTab::YouTube, "YouTube (y)"),
+            Span::raw("   "),
+            tab_span(self.settings_tab == SettingTab::General, "General (g)"),
+        ]);
+        frame.render_widget(
+            Paragraph::new(tabs).block(self.block("Bulker — Settings")),
+            chunks[0],
+        );
+
+        let fields = Self::setting_fields(self.settings_tab);
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            let focused = i == self.settings_idx;
+            let value = self.setting_value(f.key);
+            let mut line = self.field_label("", focused, pal);
+            line.spans[1] = Span::styled(
+                format!("{:<18}", f.label),
+                if focused { focus_style(pal) } else { dim_style(pal) },
+            );
+            let (vtext, vstyle) = match (f.kind, value.is_empty()) {
+                (_, true) => ("(unset)".to_string(), dim_style(pal)),
+                (SettingKind::Bool, _) if value == "true" => ("on".to_string(), focus_style(pal)),
+                (SettingKind::Bool, _) => ("off".to_string(), dim_style(pal)),
+                _ => (value.clone(), Style::default().fg(rgb(pal.accent2))),
+            };
+            line.spans.push(Span::styled(vtext, vstyle));
+            if focused {
+                line.spans.push(Span::styled("  ←/→", dim_style(pal)));
+            }
+            lines.push(line);
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Saved to config.toml immediately. CLI flags still win per-run.",
+            dim_style(pal),
+        )));
+        lines.push(self.message_line(pal));
+        let title = format!(
+            "{} settings",
+            match self.settings_tab {
+                SettingTab::Apple => "Apple Music",
+                SettingTab::YouTube => "YouTube",
+                SettingTab::General => "General",
+            }
+        );
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block(&title)).wrap(Wrap { trim: true }),
+            chunks[1],
+        );
+
+        if editing {
+            let label = fields.get(self.settings_idx).map(|f| f.label).unwrap_or("");
+            let block = self.block(&format!("Editing {label} — Enter save · Esc cancel"));
+            let inner = block.inner(chunks[2]);
+            frame.render_widget(block, chunks[2]);
+            if let Some(edit) = self.settings_edit_area.as_ref() {
+                let ed: &TextArea = edit;
+                frame.render_widget(ed, inner);
+            }
+        }
+    }
+
     fn draw_help(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
         let w = (area.width * 3 / 4).max(30).min(area.width.saturating_sub(4));
         let h = (area.height * 3 / 4).max(10).min(area.height.saturating_sub(2));
@@ -1080,6 +1361,7 @@ impl App {
             Line::from("Download: Ctrl+S start · ←→ format (Tab to Format)"),
             Line::from("Queue:   a add · d remove · c clear · r run"),
             Line::from("Wrapper: s start · x stop · l logs · a apple login"),
+            Line::from("Settings: j/k field · ←→ cycle/toggle · Enter edit · a/y/g tabs"),
             Line::from("Convert: Enter runs ffmpeg conversion"),
             Line::from(""),
             Line::from(Span::styled("CLI equivalents still work: bulker-rs music|queue|wrapper|doctor|login --line", Style::default().fg(rgb(pal.dim)))),
@@ -1239,6 +1521,19 @@ mod tests {
         assert_eq!(app.login.yt_field, YT_PROFILE);
         app.login_move(1);
         assert_eq!(app.login.yt_field, YT_ACTION);
+    }
+
+    #[test]
+    fn settings_cycle_and_tabs() {
+        let mut app = test_app();
+        app.screen = Screen::Settings;
+        assert_eq!(app.cfg.apple_codec, "aac");
+        app.setting_cycle(1);
+        assert_eq!(app.cfg.apple_codec, "aac-he");
+        app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(app.settings_tab, SettingTab::YouTube);
+        app.handle_key(key(KeyCode::Char('g')));
+        assert_eq!(app.settings_tab, SettingTab::General);
     }
 
     #[test]
