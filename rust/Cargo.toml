@@ -9,6 +9,13 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 mimalloc = "0.1"
+# TUI app (src/app.rs). Version combo proven by cloudflare-speed-cli 1.1.1:
+# ratatui-textarea 0.9.5 needs ratatui-core 0.1 (the ratatui 0.30 split), so
+# ratatui 0.26 (caligula) / tui 0.19 pairings are intentionally not used.
+# `is-terminal` from caligula is also skipped: std::io::IsTerminal covers it.
+ratatui = { version = "0.30", features = ["crossterm"] }
+crossterm = "0.29"
+ratatui-textarea = "0.9"
 
 [profile.release]
 opt-level = 3

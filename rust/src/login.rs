@@ -24,17 +24,18 @@ use std::path::Path;
 
 const GREEN: (u8, u8, u8) = (72, 199, 142);
 const RED: (u8, u8, u8) = (255, 90, 90);
-const YT_SOURCE: usize = 0;
-const YT_BROWSER: usize = 1;
-const YT_PROFILE: usize = 2;
-const YT_FILE: usize = 3;
-const YT_ACTION: usize = 4;
-const YT_FIELDS: usize = 5;
-const AP_ID: usize = 0;
-const AP_PASSWORD: usize = 1;
-const AP_CODE: usize = 2;
-const AP_ACTION: usize = 3;
-const AP_FIELDS: usize = 4;
+// Field indexes are shared with the ratatui app (`app.rs`).
+pub(crate) const YT_SOURCE: usize = 0;
+pub(crate) const YT_BROWSER: usize = 1;
+pub(crate) const YT_PROFILE: usize = 2;
+pub(crate) const YT_FILE: usize = 3;
+pub(crate) const YT_ACTION: usize = 4;
+pub(crate) const YT_FIELDS: usize = 5;
+pub(crate) const AP_ID: usize = 0;
+pub(crate) const AP_PASSWORD: usize = 1;
+pub(crate) const AP_CODE: usize = 2;
+pub(crate) const AP_ACTION: usize = 3;
+pub(crate) const AP_FIELDS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -74,19 +75,20 @@ enum Action {
 
 #[derive(Clone, Debug)]
 pub struct LoginState {
-    tab: Tab,
-    yt_source_file: bool,
-    yt_browser_idx: usize,
-    yt_profile: String,
-    yt_file: String,
-    yt_field: usize,
-    apple_id: String,
-    apple_password: String,
-    apple_code: String,
-    apple_field: usize,
-    challenge_id: Option<String>,
-    message: String,
-    message_err: bool,
+    // pub(crate): the ratatui app drives the same state/handlers.
+    pub(crate) tab: Tab,
+    pub(crate) yt_source_file: bool,
+    pub(crate) yt_browser_idx: usize,
+    pub(crate) yt_profile: String,
+    pub(crate) yt_file: String,
+    pub(crate) yt_field: usize,
+    pub(crate) apple_id: String,
+    pub(crate) apple_password: String,
+    pub(crate) apple_code: String,
+    pub(crate) apple_field: usize,
+    pub(crate) challenge_id: Option<String>,
+    pub(crate) message: String,
+    pub(crate) message_err: bool,
 }
 
 impl LoginState {

@@ -3,6 +3,7 @@
 //! (lossless transcode), aria2c (optional downloader), adb (optional push).
 #![forbid(unsafe_code)]
 
+mod app;
 mod apple;
 mod audio;
 mod config;
@@ -29,9 +30,9 @@ fn usage() {
     println!(
         "bulker-rs {VERSION} — music downloader wrapper\n\n\
 usage: bulker-rs [command]\n\n\
-  (no command)                 open the guided menu (runs setup on first use)\n\
+  (no command)                 open the TUI app (line menu if BULKER_TUI=0 / not a TTY)\n\
   setup                        walkthrough: browser cookies, Apple wrapper, quality\n\
-  login [youtube|apple]        login screen: YouTube cookies / Apple Music (wrapper-v2 + gamdl)\n\
+  login [youtube|apple] [--line]  login screen: YouTube cookies / Apple Music (wrapper-v2 + gamdl)\n\
   doctor [--online]            check tools, auth, wrapper-v2\n\
   music [options] [URL ...]    download Apple Music (gamdl) / YouTube (yt-dlp)\n\
       --format opus|flac|mp3|m4a\n\
@@ -149,6 +150,14 @@ fn run_menu() -> i32 {
         if let Err(e) = setup::run_setup(&mut cfg, &path) {
             eprintln!("setup failed: {e}");
             return 1;
+        }
+    }
+    // Ratatui TUI app on a real terminal; line menu below is the fallback
+    // (BULKER_TUI=0, NO_COLOR, TERM=dumb, pipes, or TUI start failure).
+    if app::tui_enabled() {
+        match app::run(cfg.clone(), path.clone(), app::Initial::Menu) {
+            Ok((_, code)) => return code,
+            Err(e) => eprintln!("TUI failed to start ({e}); falling back to the line menu."),
         }
     }
     loop {
@@ -290,7 +299,38 @@ fn main() {
         }
         "login" => {
             let (mut cfg, path, _) = Config::load();
-            login::run(&args[1..], &mut cfg, &path)
+            let line = args.iter().any(|a| a == "--line");
+            let target = args.get(1).map(String::as_str).unwrap_or("");
+            let tab = match target {
+                "" | "youtube" | "yt" | "ytm" => Some(login::Tab::Youtube),
+                "apple" | "apple-music" | "gamdl" => Some(login::Tab::Apple),
+                _ => None,
+            };
+            if !line && app::tui_enabled() {
+                if let Some(tab) = tab {
+                    match app::run(cfg.clone(), path.clone(), app::Initial::Login(tab)) {
+                        Ok((_, code)) => code,
+                        Err(e) => {
+                            eprintln!("TUI failed to start ({e}); falling back to the line login.");
+                            let filtered: Vec<String> = args[1..]
+                                .iter()
+                                .filter(|a| *a != "--line")
+                                .cloned()
+                                .collect();
+                            login::run(&filtered, &mut cfg, &path)
+                        }
+                    }
+                } else {
+                    login::run(&args[1..], &mut cfg, &path)
+                }
+            } else {
+                let filtered: Vec<String> = args[1..]
+                    .iter()
+                    .filter(|a| *a != "--line")
+                    .cloned()
+                    .collect();
+                login::run(&filtered, &mut cfg, &path)
+            }
         }
         "doctor" => {
             let (cfg, _, _) = Config::load();
