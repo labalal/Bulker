@@ -159,6 +159,13 @@ bulker-rs push
 bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
 ```
 
+In the TUI Download screen, the **Phone (adb)** card controls auto push.
+`←/→` turns auto push on or off; `Enter` edits the custom phone folder
+(`phone_music_dir`, default `/storage/emulated/0/Music`); `p` pushes now.
+When auto push is on, new downloads move to the phone after the download
+finishes. Transfer uses batched `adb push --sync`, so unchanged files are
+skipped and folders are kept on the phone.
+
 ## 7. Local telemetry and profiling
 
 Bulker records local OpenTelemetry-style spans, metrics and logs in
@@ -210,6 +217,8 @@ bulker-rs config set KEY VALUE
 | `telemetry` | `true` | write local-only JSONL spans/metrics/logs |
 | `telemetry_max_bytes` | `5242880` | rotate telemetry at this size |
 | `adb_device` | auto | Android serial for push |
+| `phone_music_dir` | `/storage/emulated/0/Music` | Custom music folder on the phone |
+| `auto_push` | false | Push new downloads to the phone after download (TUI Download screen) |
 | `phone_music_dir` | `/storage/emulated/0/Music` | phone target folder |
 
 `~` is expanded in `download_dir`, `wrapper_dir`, `youtube_cookies_file`,

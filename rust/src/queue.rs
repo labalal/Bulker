@@ -114,7 +114,10 @@ pub fn remove_at(index: usize) -> Result<bool, String> {
 }
 
 pub fn clear_all() -> Result<(), String> {
-    let queue = Queue { path: config::queue_path(), items: Vec::new() };
+    let queue = Queue {
+        path: config::queue_path(),
+        items: Vec::new(),
+    };
     queue.save()
 }
 

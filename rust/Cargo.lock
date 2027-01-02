@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "bulker-rs"
-version = "1.3.0-beta.1"
+version = "1.3.0-beta.2"
 dependencies = [
  "crossterm",
  "mimalloc",

@@ -66,7 +66,7 @@ nix develop                  # dev shell with Rust, yt-dlp, ffmpeg, aria2
 
 ### Arch Linux (AUR)
 
-`packaging/aur/PKGBUILD` builds version 1.3.0-beta.1 from the tagged source archive.
+`packaging/aur/PKGBUILD` builds version 1.3.0-beta.2 from the tagged source archive.
 See [docs/RELEASING.md](docs/RELEASING.md) for publishing steps.
 
 ### macOS (Homebrew tap)
@@ -77,8 +77,11 @@ The formula is in `packaging/homebrew/bulker.rb` and the tap repository is
 ## First run
 
 ```sh
-bulker-rs setup
+bulker-rs            # first run opens the TUI setup screen
+bulker-rs setup      # optional line-based walkthrough
 ```
+
+The TUI setup saves `config.toml` and later runs open the menu directly.
 
 The walkthrough asks for:
 
@@ -120,6 +123,7 @@ bulker-rs wrapper stop            # stops only; keeps Apple session volume
 
 bulker-rs push --dry-run          # optional adb push
 bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
+# TUI Download screen: Phone (adb) card -> auto push, custom phone dir, p = push now
 
 bulker-rs config show
 bulker-rs config set browser firefox

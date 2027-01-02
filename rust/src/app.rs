@@ -15,16 +15,18 @@
 
 use crate::config::{Config, BROWSERS};
 use crate::engine::{self, DownloadOptions};
-use crate::login::{self, LoginState, Tab, AP_ACTION, AP_CODE, AP_FIELDS, AP_ID, AP_PASSWORD,
-                   YT_ACTION, YT_BROWSER, YT_FIELDS, YT_FILE, YT_PROFILE, YT_SOURCE};
+use crate::login::{
+    self, LoginState, Tab, AP_ACTION, AP_CODE, AP_FIELDS, AP_ID, AP_PASSWORD, YT_ACTION,
+    YT_BROWSER, YT_FIELDS, YT_FILE, YT_PROFILE, YT_SOURCE,
+};
 use crate::tui::{self, Palette};
-use crate::{audio, queue, setup, util, wrapper, youtube};
+use crate::{audio, push, queue, setup, util, wrapper, youtube};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    widgets::BorderType,
     style::{Color, Modifier, Style},
     text::{Line, Span},
+    widgets::BorderType,
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
@@ -116,25 +118,90 @@ struct SettingField {
 }
 
 const APPLE_SETTING_FIELDS: &[SettingField] = &[
-    SettingField { key: "apple_codec", label: "Default codec", kind: SettingKind::Choice },
-    SettingField { key: "apple_priority", label: "Codec priority", kind: SettingKind::Text },
-    SettingField { key: "apple_to_flac", label: "ALAC to FLAC", kind: SettingKind::Bool },
-    SettingField { key: "wrapper_url", label: "wrapper-v2 URL", kind: SettingKind::Text },
-    SettingField { key: "wrapper_dir", label: "wrapper-v2 dir", kind: SettingKind::Text },
+    SettingField {
+        key: "apple_codec",
+        label: "Default codec",
+        kind: SettingKind::Choice,
+    },
+    SettingField {
+        key: "apple_priority",
+        label: "Codec priority",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "apple_to_flac",
+        label: "ALAC to FLAC",
+        kind: SettingKind::Bool,
+    },
+    SettingField {
+        key: "wrapper_url",
+        label: "wrapper-v2 URL",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "wrapper_dir",
+        label: "wrapper-v2 dir",
+        kind: SettingKind::Text,
+    },
 ];
 const YOUTUBE_SETTING_FIELDS: &[SettingField] = &[
-    SettingField { key: "browser", label: "Browser cookies", kind: SettingKind::Choice },
-    SettingField { key: "youtube_format", label: "Audio format", kind: SettingKind::Choice },
-    SettingField { key: "youtube_cookies_file", label: "cookies.txt", kind: SettingKind::Text },
-    SettingField { key: "ytdlp_plugin_dir", label: "yt-dlp plugins", kind: SettingKind::Text },
+    SettingField {
+        key: "browser",
+        label: "Browser cookies",
+        kind: SettingKind::Choice,
+    },
+    SettingField {
+        key: "youtube_format",
+        label: "Audio format",
+        kind: SettingKind::Choice,
+    },
+    SettingField {
+        key: "youtube_cookies_file",
+        label: "cookies.txt",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "ytdlp_plugin_dir",
+        label: "yt-dlp plugins",
+        kind: SettingKind::Text,
+    },
 ];
 const GENERAL_SETTING_FIELDS: &[SettingField] = &[
-    SettingField { key: "download_dir", label: "Download dir", kind: SettingKind::Text },
-    SettingField { key: "theme", label: "Theme", kind: SettingKind::Choice },
-    SettingField { key: "use_aria2c", label: "Use aria2c", kind: SettingKind::Bool },
-    SettingField { key: "aria2c_connections", label: "aria2c conns", kind: SettingKind::Text },
-    SettingField { key: "adb_device", label: "adb device", kind: SettingKind::Text },
-    SettingField { key: "phone_music_dir", label: "Phone music dir", kind: SettingKind::Text },
+    SettingField {
+        key: "download_dir",
+        label: "Download dir",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "theme",
+        label: "Theme",
+        kind: SettingKind::Choice,
+    },
+    SettingField {
+        key: "use_aria2c",
+        label: "Use aria2c",
+        kind: SettingKind::Bool,
+    },
+    SettingField {
+        key: "aria2c_connections",
+        label: "aria2c conns",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "adb_device",
+        label: "adb device",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "phone_music_dir",
+        label: "Phone music dir",
+        kind: SettingKind::Text,
+    },
+    SettingField {
+        key: "auto_push",
+        label: "Push to phone",
+        kind: SettingKind::Bool,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,12 +209,18 @@ enum DlFocus {
     Urls,
     Apple,
     Youtube,
+    Phone,
     Start,
 }
 
 #[derive(Debug)]
 enum External {
-    Download { urls: Vec<String>, format: String, apple_codec: String },
+    Download {
+        urls: Vec<String>,
+        format: String,
+        apple_codec: String,
+    },
+    PushPhone,
     QueueRun,
     Convert(String),
     Doctor,
@@ -173,17 +246,38 @@ enum Flow {
 }
 
 const PROVIDER_ACTIONS: &[(&str, &str)] = &[
-    ("Login YouTube Music", "choose browser cookies or cookies.txt and verify with yt-dlp"),
-    ("Login / re-login Apple Music", "Apple ID + 2FA through wrapper-v2 (restarts the login)"),
-    ("Enter pending 2FA code", "finish an Apple 2FA challenge that is already waiting"),
-    ("Cancel pending 2FA", "abort the waiting wrapper-v2 challenge"),
-    ("Check download folder writable", "test-write a probe file in download_dir"),
+    (
+        "Login YouTube Music",
+        "choose browser cookies or cookies.txt and verify with yt-dlp",
+    ),
+    (
+        "Login / re-login Apple Music",
+        "Apple ID + 2FA through wrapper-v2 (restarts the login)",
+    ),
+    (
+        "Enter pending 2FA code",
+        "finish an Apple 2FA challenge that is already waiting",
+    ),
+    (
+        "Cancel pending 2FA",
+        "abort the waiting wrapper-v2 challenge",
+    ),
+    (
+        "Check download folder writable",
+        "test-write a probe file in download_dir",
+    ),
     ("Verify YouTube login", "ask yt-dlp which account it sees"),
     ("Start wrapper-v2 (Docker)", "docker compose up -d"),
     ("Restart wrapper-v2 container", "docker compose restart"),
-    ("Stop wrapper-v2", "docker compose stop (keeps the Apple session)"),
+    (
+        "Stop wrapper-v2",
+        "docker compose stop (keeps the Apple session)",
+    ),
     ("Wrapper logs", "last 100 lines of the wrapper-v2 container"),
-    ("Open provider settings", "Apple / YouTube / General config tabs"),
+    (
+        "Open provider settings",
+        "Apple / YouTube / General config tabs",
+    ),
     ("Refresh status", "re-check wrapper, session and tools"),
 ];
 
@@ -193,7 +287,10 @@ const MENU: &[(&str, &str)] = &[
     ("Convert", "lossless ALAC/M4A to FLAC"),
     ("Wrapper-v2", "Apple ALAC / Hi-Res Lossless"),
     ("Login", "YouTube cookies / Apple Music"),
-    ("Providers & accounts", "connect, login, 2FA, Docker wrapper, checks"),
+    (
+        "Providers & accounts",
+        "connect, login, 2FA, Docker wrapper, checks",
+    ),
     ("Settings", "provider & general config (config.toml)"),
     ("Doctor", "check tools and auth"),
     ("Setup", "guided setup"),
@@ -219,6 +316,7 @@ pub struct App {
     download_focus: DlFocus,
     dl_format_idx: usize,
     dl_apple_idx: usize,
+    dl_phone_edit: Option<TextArea<'static>>,
     // Queue
     queue_items: Vec<String>,
     queue_idx: usize,
@@ -270,10 +368,7 @@ impl App {
             },
             menu_idx: 0,
             yt_profile_area: make_area(&state.yt_profile, "(default profile)"),
-            yt_file_area: make_area(
-                &state.yt_file,
-                "~/cookies.txt",
-            ),
+            yt_file_area: make_area(&state.yt_file, "~/cookies.txt"),
             apple_id_area: make_area("", "you@icloud.com"),
             apple_pw_area: make_area("", "Apple ID password"),
             apple_code_area: make_area("", "6-digit code"),
@@ -284,6 +379,7 @@ impl App {
                 a
             },
             download_focus: DlFocus::Urls,
+            dl_phone_edit: None,
             dl_format_idx: YT_FORMATS
                 .iter()
                 .position(|f| *f == cfg.youtube_format)
@@ -297,7 +393,11 @@ impl App {
             queue_add_focus: false,
             queue_add_area: make_area("", "https://… (Enter adds)"),
             convert_area: make_area("", "~/MusicDownloads/apple/song.m4a"),
-            settings_tab: if onboarding { SettingTab::General } else { SettingTab::Apple },
+            settings_tab: if onboarding {
+                SettingTab::General
+            } else {
+                SettingTab::Apple
+            },
             settings_idx: 0,
             settings_edit_area: None,
             onboarding,
@@ -355,7 +455,10 @@ impl App {
             return Flow::Quit;
         }
         if self.help {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')) {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
+            ) {
                 self.help = false;
             }
             return Flow::Continue;
@@ -380,7 +483,9 @@ impl App {
     fn typing(&self) -> bool {
         match self.screen {
             Screen::Login => matches!(self.login_kind(), Kind::Text | Kind::Secret),
-            Screen::Download => self.download_focus == DlFocus::Urls,
+            Screen::Download => {
+                self.download_focus == DlFocus::Urls || self.dl_phone_edit.is_some()
+            }
             Screen::Queue => self.queue_add_focus,
             Screen::Convert => true,
             Screen::Settings => self.settings_edit_area.is_some(),
@@ -390,16 +495,17 @@ impl App {
 
     fn on_menu_key(&mut self, key: KeyEvent) -> Flow {
         match key.code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.menu_idx = (self.menu_idx + 1) % MENU.len()
-            }
+            KeyCode::Down | KeyCode::Char('j') => self.menu_idx = (self.menu_idx + 1) % MENU.len(),
             KeyCode::Up | KeyCode::Char('k') => {
                 self.menu_idx = (self.menu_idx + MENU.len() - 1) % MENU.len()
             }
             KeyCode::Char('q') => return Flow::Quit,
             KeyCode::Enter => {
                 return match self.menu_idx {
-                    0 => { self.screen = Screen::Download; Flow::Continue }
+                    0 => {
+                        self.screen = Screen::Download;
+                        Flow::Continue
+                    }
                     1 => {
                         self.queue_items = queue::items();
                         self.queue_idx = 0;
@@ -407,8 +513,15 @@ impl App {
                         self.screen = Screen::Queue;
                         Flow::Continue
                     }
-                    2 => { self.screen = Screen::Convert; Flow::Continue }
-                    3 => { self.refresh(); self.screen = Screen::Wrapper; Flow::Continue }
+                    2 => {
+                        self.screen = Screen::Convert;
+                        Flow::Continue
+                    }
+                    3 => {
+                        self.refresh();
+                        self.screen = Screen::Wrapper;
+                        Flow::Continue
+                    }
                     4 => {
                         self.refresh();
                         self.sync_pending_challenge();
@@ -422,7 +535,11 @@ impl App {
                         self.screen = Screen::Provider;
                         Flow::Continue
                     }
-                    6 => { self.onboarding = false; self.screen = Screen::Settings; Flow::Continue }
+                    6 => {
+                        self.onboarding = false;
+                        self.screen = Screen::Settings;
+                        Flow::Continue
+                    }
                     7 => Flow::External(External::Doctor),
                     8 => {
                         // Guided setup runs inside the TUI (Settings in setup mode).
@@ -433,9 +550,12 @@ impl App {
                         self.screen = Screen::Settings;
                         Flow::Continue
                     }
-                    9 => { self.cycle_theme(); Flow::Continue }
+                    9 => {
+                        self.cycle_theme();
+                        Flow::Continue
+                    }
                     _ => Flow::Quit,
-                }
+                };
             }
             _ => {}
         }
@@ -489,7 +609,9 @@ impl App {
                 let mut f = self.login.yt_field;
                 for _ in 0..YT_FIELDS {
                     f = (f as i32 + dir).rem_euclid(YT_FIELDS as i32) as usize;
-                    if self.login_enabled(f) { break; }
+                    if self.login_enabled(f) {
+                        break;
+                    }
                 }
                 self.login.yt_field = f;
             }
@@ -497,7 +619,9 @@ impl App {
                 let mut f = self.login.apple_field;
                 for _ in 0..AP_FIELDS {
                     f = (f as i32 + dir).rem_euclid(AP_FIELDS as i32) as usize;
-                    if self.login_enabled(f) { break; }
+                    if self.login_enabled(f) {
+                        break;
+                    }
                 }
                 self.login.apple_field = f;
             }
@@ -523,32 +647,77 @@ impl App {
         self.login.yt_file = area_line(&self.yt_file_area);
         self.login.apple_id = area_line(&self.apple_id_area);
         self.login.apple_password = area_line(&self.apple_pw_area);
-        self.login.apple_code =
-            area_line(&self.apple_code_area).chars().filter(|c| c.is_ascii_digit()).collect();
+        self.login.apple_code = area_line(&self.apple_code_area)
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
     }
 
     fn on_login_key(&mut self, key: KeyEvent) -> Flow {
         let kind = self.login_kind();
         // Focus movement works everywhere (single-line fields).
         match key.code {
-            KeyCode::Tab | KeyCode::Down => { self.login_move(1); return Flow::Continue; }
-            KeyCode::BackTab | KeyCode::Up => { self.login_move(-1); return Flow::Continue; }
-            KeyCode::Esc => { self.goto_menu(); return Flow::Continue; }
+            KeyCode::Tab | KeyCode::Down => {
+                self.login_move(1);
+                return Flow::Continue;
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                self.login_move(-1);
+                return Flow::Continue;
+            }
+            KeyCode::Esc => {
+                self.goto_menu();
+                return Flow::Continue;
+            }
             _ => {}
         }
         if kind != Kind::Text && kind != Kind::Secret {
             match key.code {
-                KeyCode::Char('j') => { self.login_move(1); return Flow::Continue; }
-                KeyCode::Char('k') => { self.login_move(-1); return Flow::Continue; }
-                KeyCode::Char('q') => { self.goto_menu(); return Flow::Continue; }
-                KeyCode::Char('1') => { self.login.tab = Tab::Youtube; return Flow::Continue; }
-                KeyCode::Char('2') => { self.login.tab = Tab::Apple; self.sync_pending_challenge(); return Flow::Continue; }
-                KeyCode::Char('h') if kind == Kind::Choice => { self.login_cycle(-1); return Flow::Continue; }
-                KeyCode::Char('l') if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
-                KeyCode::Char('r') => { self.refresh(); return Flow::Continue; }
-                KeyCode::Left if kind == Kind::Choice => { self.login_cycle(-1); return Flow::Continue; }
-                KeyCode::Right if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
-                KeyCode::Char(' ') if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                KeyCode::Char('j') => {
+                    self.login_move(1);
+                    return Flow::Continue;
+                }
+                KeyCode::Char('k') => {
+                    self.login_move(-1);
+                    return Flow::Continue;
+                }
+                KeyCode::Char('q') => {
+                    self.goto_menu();
+                    return Flow::Continue;
+                }
+                KeyCode::Char('1') => {
+                    self.login.tab = Tab::Youtube;
+                    return Flow::Continue;
+                }
+                KeyCode::Char('2') => {
+                    self.login.tab = Tab::Apple;
+                    self.sync_pending_challenge();
+                    return Flow::Continue;
+                }
+                KeyCode::Char('h') if kind == Kind::Choice => {
+                    self.login_cycle(-1);
+                    return Flow::Continue;
+                }
+                KeyCode::Char('l') if kind == Kind::Choice => {
+                    self.login_cycle(1);
+                    return Flow::Continue;
+                }
+                KeyCode::Char('r') => {
+                    self.refresh();
+                    return Flow::Continue;
+                }
+                KeyCode::Left if kind == Kind::Choice => {
+                    self.login_cycle(-1);
+                    return Flow::Continue;
+                }
+                KeyCode::Right if kind == Kind::Choice => {
+                    self.login_cycle(1);
+                    return Flow::Continue;
+                }
+                KeyCode::Char(' ') if kind == Kind::Choice => {
+                    self.login_cycle(1);
+                    return Flow::Continue;
+                }
                 _ => {}
             }
             if key.code != KeyCode::Enter {
@@ -558,8 +727,14 @@ impl App {
         // Enter: edit-fields advance, choices cycle, action executes.
         if key.code == KeyCode::Enter {
             match kind {
-                Kind::Text | Kind::Secret => { self.login_move(1); return Flow::Continue; }
-                Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                Kind::Text | Kind::Secret => {
+                    self.login_move(1);
+                    return Flow::Continue;
+                }
+                Kind::Choice => {
+                    self.login_cycle(1);
+                    return Flow::Continue;
+                }
                 Kind::Action => {
                     self.login_sync_from_areas();
                     match self.login.tab {
@@ -634,7 +809,10 @@ impl App {
                 match check_writable(&dir) {
                     Ok(()) => {
                         self.provider_writable = Some(true);
-                        self.set_msg(format!("Download folder is writable: {}", dir.display()), false);
+                        self.set_msg(
+                            format!("Download folder is writable: {}", dir.display()),
+                            false,
+                        );
                     }
                     Err(e) => {
                         self.provider_writable = Some(false);
@@ -669,7 +847,8 @@ impl App {
                     self.login.apply_challenge_outcome(outcome);
                     self.apple_code_area = make_area("", "6-digit code");
                 } else {
-                    if self.login.apple_id.trim().is_empty() || self.login.apple_password.is_empty() {
+                    if self.login.apple_id.trim().is_empty() || self.login.apple_password.is_empty()
+                    {
                         self.set_msg("Enter your Apple ID email and password first.", true);
                         return;
                     }
@@ -716,9 +895,15 @@ impl App {
                     self.login.tab = Tab::Apple;
                     self.login.apple_field = AP_CODE;
                     self.screen = Screen::Login;
-                    self.set_msg("Enter the 6-digit 2FA code, then press Enter on Action.", false);
+                    self.set_msg(
+                        "Enter the 6-digit 2FA code, then press Enter on Action.",
+                        false,
+                    );
                 } else {
-                    self.set_msg("No Apple 2FA challenge is pending. Start a new Apple login first.", true);
+                    self.set_msg(
+                        "No Apple 2FA challenge is pending. Start a new Apple login first.",
+                        true,
+                    );
                 }
                 Flow::Continue
             }
@@ -789,28 +974,65 @@ impl App {
     // ---- download ----
 
     fn on_download_key(&mut self, key: KeyEvent) -> Flow {
-        let start = key.modifiers.contains(KeyModifiers::CONTROL)
-            && key.code == KeyCode::Char('s');
+        // Phone folder editor on the Download screen.
+        if self.dl_phone_edit.is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.dl_phone_edit = None;
+                    return Flow::Continue;
+                }
+                KeyCode::Enter => {
+                    let value = self
+                        .dl_phone_edit
+                        .as_ref()
+                        .map(area_line)
+                        .unwrap_or_default();
+                    self.dl_phone_edit = None;
+                    self.apply_setting("phone_music_dir", value.trim());
+                    return Flow::Continue;
+                }
+                _ => {
+                    if let Some(area) = self.dl_phone_edit.as_mut() {
+                        area.input(key);
+                    }
+                    return Flow::Continue;
+                }
+            }
+        }
+        let start = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s');
         match key.code {
-            KeyCode::Esc => { self.goto_menu(); return Flow::Continue; }
+            KeyCode::Esc => {
+                self.goto_menu();
+                return Flow::Continue;
+            }
+            KeyCode::Char('p') if self.download_focus != DlFocus::Urls => {
+                return Flow::External(External::PushPhone);
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.download_focus = match (self.download_focus, key.code) {
                     (DlFocus::Urls, KeyCode::Tab) => DlFocus::Apple,
                     (DlFocus::Apple, KeyCode::Tab) => DlFocus::Youtube,
-                    (DlFocus::Youtube, KeyCode::Tab) => DlFocus::Start,
+                    (DlFocus::Youtube, KeyCode::Tab) => DlFocus::Phone,
+                    (DlFocus::Phone, KeyCode::Tab) => DlFocus::Start,
                     (DlFocus::Start, KeyCode::Tab) => DlFocus::Urls,
                     (DlFocus::Urls, _) => DlFocus::Start,
                     (DlFocus::Apple, _) => DlFocus::Urls,
                     (DlFocus::Youtube, _) => DlFocus::Apple,
-                    (DlFocus::Start, _) => DlFocus::Youtube,
+                    (DlFocus::Phone, _) => DlFocus::Youtube,
+                    (DlFocus::Start, _) => DlFocus::Phone,
                 };
                 return Flow::Continue;
             }
             _ => {}
         }
         if start || (self.download_focus == DlFocus::Start && key.code == KeyCode::Enter) {
-            let urls: Vec<String> = self.download_area.lines().iter()
-                .map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            let urls: Vec<String> = self
+                .download_area
+                .lines()
+                .iter()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
             if urls.is_empty() {
                 self.set_msg("Paste at least one URL first.", true);
                 return Flow::Continue;
@@ -822,7 +1044,9 @@ impl App {
             });
         }
         match self.download_focus {
-            DlFocus::Urls => { self.download_area.input(key); }
+            DlFocus::Urls => {
+                self.download_area.input(key);
+            }
             DlFocus::Apple => match key.code {
                 KeyCode::Left | KeyCode::Char('h') => {
                     let n = APPLE_FORMATS.len() as i32;
@@ -847,6 +1071,23 @@ impl App {
                 }
                 _ => {}
             },
+            DlFocus::Phone => match key.code {
+                KeyCode::Left
+                | KeyCode::Char('h')
+                | KeyCode::Right
+                | KeyCode::Char('l')
+                | KeyCode::Char(' ') => {
+                    let next = !self.cfg.auto_push;
+                    self.apply_setting("auto_push", if next { "true" } else { "false" });
+                }
+                KeyCode::Enter => {
+                    self.dl_phone_edit = Some(make_area(
+                        &self.cfg.phone_music_dir,
+                        "/storage/emulated/0/Music",
+                    ));
+                }
+                _ => {}
+            },
             DlFocus::Start => {}
         }
         Flow::Continue
@@ -868,7 +1109,11 @@ impl App {
                 format!(
                     "Apple Music format: {}{}",
                     apple_format_label(&codec),
-                    if codec.starts_with("alac") && !self.cfg.apple_to_flac { " (ALAC kept, no FLAC)" } else { "" }
+                    if codec.starts_with("alac") && !self.cfg.apple_to_flac {
+                        " (ALAC kept, no FLAC)"
+                    } else {
+                        ""
+                    }
                 ),
                 false,
             ),
@@ -897,12 +1142,18 @@ impl App {
     fn on_queue_key(&mut self, key: KeyEvent) -> Flow {
         if self.queue_add_focus {
             match key.code {
-                KeyCode::Esc => { self.queue_add_focus = false; return Flow::Continue; }
+                KeyCode::Esc => {
+                    self.queue_add_focus = false;
+                    return Flow::Continue;
+                }
                 KeyCode::Enter => {
                     let url = area_line(&self.queue_add_area);
                     match queue::add_urls(&[url]) {
                         Ok((added, skipped)) => {
-                            self.set_msg(format!("Queue: {added} added, {skipped} skipped."), skipped > 0 && added == 0);
+                            self.set_msg(
+                                format!("Queue: {added} added, {skipped} skipped."),
+                                skipped > 0 && added == 0,
+                            );
                             self.queue_add_area = make_area("", "https://… (Enter adds)");
                         }
                         Err(e) => self.set_msg(format!("Queue add failed: {e}"), true),
@@ -911,7 +1162,10 @@ impl App {
                     self.queue_add_focus = false;
                     return Flow::Continue;
                 }
-                _ => { self.queue_add_area.input(key); return Flow::Continue; }
+                _ => {
+                    self.queue_add_area.input(key);
+                    return Flow::Continue;
+                }
             }
         }
         match key.code {
@@ -923,17 +1177,24 @@ impl App {
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 if !self.queue_items.is_empty() {
-                    self.queue_idx = (self.queue_idx + self.queue_items.len() - 1) % self.queue_items.len();
+                    self.queue_idx =
+                        (self.queue_idx + self.queue_items.len() - 1) % self.queue_items.len();
                 }
             }
             KeyCode::Char('a') => self.queue_add_focus = true,
             KeyCode::Char('d') => match queue::remove_at(self.queue_idx) {
-                Ok(true) => { self.set_msg("Removed selected queue item.", false); self.reload_queue(); }
+                Ok(true) => {
+                    self.set_msg("Removed selected queue item.", false);
+                    self.reload_queue();
+                }
                 Ok(false) => self.set_msg("Queue is empty / nothing selected.", true),
                 Err(e) => self.set_msg(format!("Remove failed: {e}"), true),
             },
             KeyCode::Char('c') => match queue::clear_all() {
-                Ok(()) => { self.set_msg("Queue cleared.", false); self.reload_queue(); }
+                Ok(()) => {
+                    self.set_msg("Queue cleared.", false);
+                    self.reload_queue();
+                }
                 Err(e) => self.set_msg(format!("Clear failed: {e}"), true),
             },
             KeyCode::Char('r') => return Flow::External(External::QueueRun),
@@ -950,7 +1211,10 @@ impl App {
             KeyCode::Char('s') => return Flow::External(External::WrapperStart),
             KeyCode::Char('x') => return Flow::External(External::WrapperStop),
             KeyCode::Char('l') => return Flow::External(External::WrapperLogs),
-            KeyCode::Char('r') => { self.refresh(); self.set_msg("Wrapper status refreshed.", false); }
+            KeyCode::Char('r') => {
+                self.refresh();
+                self.set_msg("Wrapper status refreshed.", false);
+            }
             KeyCode::Char('a') => {
                 self.login.tab = Tab::Apple;
                 self.sync_pending_challenge();
@@ -963,7 +1227,10 @@ impl App {
 
     fn on_convert_key(&mut self, key: KeyEvent) -> Flow {
         match key.code {
-            KeyCode::Esc => { self.goto_menu(); Flow::Continue }
+            KeyCode::Esc => {
+                self.goto_menu();
+                Flow::Continue
+            }
             KeyCode::Enter => {
                 let p = area_line(&self.convert_area).trim().to_string();
                 if p.is_empty() {
@@ -973,7 +1240,10 @@ impl App {
                     Flow::External(External::Convert(p))
                 }
             }
-            _ => { self.convert_area.input(key); Flow::Continue }
+            _ => {
+                self.convert_area.input(key);
+                Flow::Continue
+            }
         }
     }
 
@@ -1005,6 +1275,7 @@ impl App {
             "aria2c_connections" => self.cfg.aria2c_connections.to_string(),
             "adb_device" => opt(&self.cfg.adb_device),
             "phone_music_dir" => self.cfg.phone_music_dir.clone(),
+            "auto_push" => self.cfg.auto_push.to_string(),
             _ => String::new(),
         }
     }
@@ -1018,7 +1289,10 @@ impl App {
             }
             "apple_codec" => crate::apple::CODECS.iter().map(|s| s.to_string()).collect(),
             "youtube_format" => YT_FORMATS.iter().map(|s| s.to_string()).collect(),
-            "theme" => ["auto", "apple", "youtube"].iter().map(|s| s.to_string()).collect(),
+            "theme" => ["auto", "apple", "youtube"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1034,7 +1308,10 @@ impl App {
             ),
             Ok(()) => match self.cfg.save(&self.path) {
                 Ok(()) => self.set_msg(
-                    format!("Saved {key} = {}", if value.is_empty() { "(unset)" } else { value }),
+                    format!(
+                        "Saved {key} = {}",
+                        if value.is_empty() { "(unset)" } else { value }
+                    ),
                     false,
                 ),
                 Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
@@ -1062,7 +1339,9 @@ impl App {
 
     fn setting_cycle(&mut self, dir: i32) {
         let fields = Self::setting_fields(self.settings_tab);
-        let Some(field) = fields.get(self.settings_idx) else { return };
+        let Some(field) = fields.get(self.settings_idx) else {
+            return;
+        };
         let (key, kind) = (field.key, field.kind);
         match kind {
             SettingKind::Bool => {
@@ -1120,9 +1399,18 @@ impl App {
                 };
                 self.settings_idx = 0;
             }
-            KeyCode::Char('a') => { self.settings_tab = SettingTab::Apple; self.settings_idx = 0; }
-            KeyCode::Char('y') => { self.settings_tab = SettingTab::YouTube; self.settings_idx = 0; }
-            KeyCode::Char('g') => { self.settings_tab = SettingTab::General; self.settings_idx = 0; }
+            KeyCode::Char('a') => {
+                self.settings_tab = SettingTab::Apple;
+                self.settings_idx = 0;
+            }
+            KeyCode::Char('y') => {
+                self.settings_tab = SettingTab::YouTube;
+                self.settings_idx = 0;
+            }
+            KeyCode::Char('g') => {
+                self.settings_tab = SettingTab::General;
+                self.settings_idx = 0;
+            }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.settings_idx = (self.settings_idx + 1) % fields.len();
             }
@@ -1131,18 +1419,16 @@ impl App {
             }
             KeyCode::Left | KeyCode::Char('h') => self.setting_cycle(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => self.setting_cycle(1),
-            KeyCode::Enter => {
-                match fields.get(self.settings_idx).map(|f| f.kind) {
-                    Some(SettingKind::Text) => {
-                        let f = &fields[self.settings_idx];
-                        let cur = self.setting_value(f.key);
-                        self.settings_edit_area =
-                            Some(make_area(&cur, "value (empty clears optional settings)"));
-                    }
-                    Some(_) => self.setting_cycle(1),
-                    None => {}
+            KeyCode::Enter => match fields.get(self.settings_idx).map(|f| f.kind) {
+                Some(SettingKind::Text) => {
+                    let f = &fields[self.settings_idx];
+                    let cur = self.setting_value(f.key);
+                    self.settings_edit_area =
+                        Some(make_area(&cur, "value (empty clears optional settings)"));
                 }
-            }
+                Some(_) => self.setting_cycle(1),
+                None => {}
+            },
             _ => {}
         }
         Flow::Continue
@@ -1184,7 +1470,7 @@ impl App {
         let footer = match self.screen {
             Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
             Screen::Login => "Tab/↑↓ field · ←→/Space choose · Enter confirm · 1/2 tabs · r refresh · ? help · Esc back",
-            Screen::Download => "Tab focus (URLs → Apple → YouTube → Start) · ←→ change format · Enter/Ctrl+S start · ? help · Esc back",
+            Screen::Download => "Tab focus (URLs → Apple → YouTube → Phone → Start) · ←→ format/auto push · Enter edit phone dir · p push now · Ctrl+S start",
             Screen::Queue => "j/k select · a add · d remove · c clear · r run · Esc back",
             Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
             Screen::Convert => "Enter convert · Esc back",
@@ -1207,8 +1493,7 @@ impl App {
             .split(area);
         let items: Vec<ListItem> = MENU
             .iter()
-            .enumerate()
-            .map(|(_i, (label, _))| {
+            .map(|(label, _)| {
                 let extra = if *label == "Theme" {
                     format!("  ({})", self.palette().name)
                 } else {
@@ -1223,7 +1508,9 @@ impl App {
         let list = List::new(items)
             .block(self.block(&format!("Bulker {} — music downloader", crate::VERSION)))
             .highlight_style(
-                Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(rgb(pal.accent))
+                    .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol("▶ ");
         let mut state = ListState::default();
@@ -1246,47 +1533,92 @@ impl App {
             "not reachable (only needed for Apple ALAC)".to_string()
         };
         let lines = vec![
-            Line::from(Span::styled(MENU[self.menu_idx].0, Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(
+                MENU[self.menu_idx].0,
+                Style::default()
+                    .fg(rgb(pal.accent))
+                    .add_modifier(Modifier::BOLD),
+            )),
             Line::from(""),
             Line::from(MENU[self.menu_idx].1),
             Line::from(""),
-            Line::from(Span::styled(format!("Palette   {}", pal.name), Style::default().fg(rgb(pal.dim)))),
-            Line::from(Span::styled(format!("YouTube   {yt}"), Style::default().fg(rgb(pal.dim)))),
-            Line::from(Span::styled(format!("Wrapper   {} — {wrapper_line}", self.status.wrapper_url), Style::default().fg(rgb(pal.dim)))),
-            Line::from(Span::styled(format!("Downloads {}", self.cfg.download_dir), Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(
+                format!("Palette   {}", pal.name),
+                Style::default().fg(rgb(pal.dim)),
+            )),
+            Line::from(Span::styled(
+                format!("YouTube   {yt}"),
+                Style::default().fg(rgb(pal.dim)),
+            )),
+            Line::from(Span::styled(
+                format!("Wrapper   {} — {wrapper_line}", self.status.wrapper_url),
+                Style::default().fg(rgb(pal.dim)),
+            )),
+            Line::from(Span::styled(
+                format!("Downloads {}", self.cfg.download_dir),
+                Style::default().fg(rgb(pal.dim)),
+            )),
             Line::from(""),
             self.message_line(pal),
         ];
         frame.render_widget(
-            Paragraph::new(lines).block(self.block("Details")).wrap(Wrap { trim: true }),
+            Paragraph::new(lines)
+                .block(self.block("Details"))
+                .wrap(Wrap { trim: true }),
             cols[1],
         );
     }
 
     fn message_line(&self, pal: &Palette) -> Line<'static> {
         if self.message.is_empty() {
-            Line::from(Span::styled("Press ? for help.", Style::default().fg(rgb(pal.dim))))
+            Line::from(Span::styled(
+                "Press ? for help.",
+                Style::default().fg(rgb(pal.dim)),
+            ))
         } else {
             let color = if self.message_err { RED } else { GREEN };
-            Line::from(Span::styled(self.message.clone(), Style::default().fg(rgb(color))))
+            Line::from(Span::styled(
+                self.message.clone(),
+                Style::default().fg(rgb(color)),
+            ))
         }
     }
 
     fn draw_login(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(3), Constraint::Min(0), Constraint::Length(3)])
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(0),
+                Constraint::Length(3),
+            ])
             .split(area);
         let yt_on = self.login.tab == Tab::Youtube;
         let tab_line = Line::from(vec![
             Span::styled(
-                if yt_on { "◆ YouTube Music" } else { "○ YouTube Music" },
-                if yt_on { focus_style(pal) } else { dim_style(pal) },
+                if yt_on {
+                    "◆ YouTube Music"
+                } else {
+                    "○ YouTube Music"
+                },
+                if yt_on {
+                    focus_style(pal)
+                } else {
+                    dim_style(pal)
+                },
             ),
             Span::raw("   "),
             Span::styled(
-                if yt_on { "○ Apple Music" } else { "◆ Apple Music" },
-                if yt_on { dim_style(pal) } else { focus_style(pal) },
+                if yt_on {
+                    "○ Apple Music"
+                } else {
+                    "◆ Apple Music"
+                },
+                if yt_on {
+                    dim_style(pal)
+                } else {
+                    focus_style(pal)
+                },
             ),
         ]);
         frame.render_widget(
@@ -1306,8 +1638,18 @@ impl App {
 
     fn field_label(&self, label: &str, focused: bool, pal: &Palette) -> Line<'static> {
         Line::from(vec![
-            Span::styled(if focused { "▶ " } else { "  " }, Style::default().fg(rgb(if focused { pal.accent } else { pal.dim }))),
-            Span::styled(format!("{label:<10}"), if focused { focus_style(pal) } else { dim_style(pal) }),
+            Span::styled(
+                if focused { "▶ " } else { "  " },
+                Style::default().fg(rgb(if focused { pal.accent } else { pal.dim })),
+            ),
+            Span::styled(
+                format!("{label:<10}"),
+                if focused {
+                    focus_style(pal)
+                } else {
+                    dim_style(pal)
+                },
+            ),
         ])
     }
 
@@ -1318,9 +1660,14 @@ impl App {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
-                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
-                Constraint::Length(2), Constraint::Min(0),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
+                Constraint::Min(0),
             ])
             .split(inner);
         let mk = |app: &App, field: usize| app.login_enabled(field);
@@ -1331,34 +1678,99 @@ impl App {
             )
         };
         let mut src = self.field_label("Source", self.login.yt_field == YT_SOURCE, pal);
-        src.spans.push(choice_span(!self.login.yt_source_file, "Browser cookies"));
+        src.spans
+            .push(choice_span(!self.login.yt_source_file, "Browser cookies"));
         src.spans.push(Span::raw("  "));
-        src.spans.push(choice_span(self.login.yt_source_file, "cookies.txt file"));
+        src.spans
+            .push(choice_span(self.login.yt_source_file, "cookies.txt file"));
         frame.render_widget(Paragraph::new(src), rows[0]);
 
         let mut br = self.field_label("Browser", self.login.yt_field == YT_BROWSER, pal);
-        let bstyle = if mk(self, YT_BROWSER) { focus_style(pal) } else { dim_style(pal) };
-        br.spans.push(Span::styled(format!("▶ {}", BROWSERS[self.login.yt_browser_idx]), bstyle));
+        let bstyle = if mk(self, YT_BROWSER) {
+            focus_style(pal)
+        } else {
+            dim_style(pal)
+        };
+        br.spans.push(Span::styled(
+            format!("▶ {}", BROWSERS[self.login.yt_browser_idx]),
+            bstyle,
+        ));
         frame.render_widget(Paragraph::new(br), rows[1]);
 
-        frame.render_widget(Paragraph::new(self.field_label("Profile", self.login.yt_field == YT_PROFILE, pal)), Rect { width: 12, ..rows[2] });
-        frame.render_widget(&self.yt_profile_area, Rect { x: rows[2].x + 12, width: rows[2].width.saturating_sub(12), ..rows[2] });
-        frame.render_widget(Paragraph::new(self.field_label("File", self.login.yt_field == YT_FILE, pal)), Rect { width: 12, ..rows[3] });
-        frame.render_widget(&self.yt_file_area, Rect { x: rows[3].x + 12, width: rows[3].width.saturating_sub(12), ..rows[3] });
+        frame.render_widget(
+            Paragraph::new(self.field_label("Profile", self.login.yt_field == YT_PROFILE, pal)),
+            Rect {
+                width: 12,
+                ..rows[2]
+            },
+        );
+        frame.render_widget(
+            &self.yt_profile_area,
+            Rect {
+                x: rows[2].x + 12,
+                width: rows[2].width.saturating_sub(12),
+                ..rows[2]
+            },
+        );
+        frame.render_widget(
+            Paragraph::new(self.field_label("File", self.login.yt_field == YT_FILE, pal)),
+            Rect {
+                width: 12,
+                ..rows[3]
+            },
+        );
+        frame.render_widget(
+            &self.yt_file_area,
+            Rect {
+                x: rows[3].x + 12,
+                width: rows[3].width.saturating_sub(12),
+                ..rows[3]
+            },
+        );
 
         let mut act = self.field_label("Action", self.login.yt_field == YT_ACTION, pal);
         act.spans.push(Span::styled(
             "[ Save & verify with yt-dlp ]",
-            if self.login.yt_field == YT_ACTION { focus_style(pal) } else { dim_style(pal) },
+            if self.login.yt_field == YT_ACTION {
+                focus_style(pal)
+            } else {
+                dim_style(pal)
+            },
         ));
         frame.render_widget(Paragraph::new(act), rows[4]);
 
         let configured = if !self.cfg.browser.trim().is_empty() {
-            Line::from(vec![Span::styled("● ", Style::default().fg(rgb(GREEN))), Span::styled(format!("browser: {}", self.cfg.browser), Style::default().fg(rgb(GREEN)))])
-        } else if self.cfg.youtube_cookies_file.as_deref().is_some_and(|f| !f.trim().is_empty()) {
-            Line::from(vec![Span::styled("● ", Style::default().fg(rgb(GREEN))), Span::styled(format!("cookies file: {}", self.cfg.youtube_cookies_file.as_deref().unwrap()), Style::default().fg(rgb(GREEN)))])
+            Line::from(vec![
+                Span::styled("● ", Style::default().fg(rgb(GREEN))),
+                Span::styled(
+                    format!("browser: {}", self.cfg.browser),
+                    Style::default().fg(rgb(GREEN)),
+                ),
+            ])
+        } else if self
+            .cfg
+            .youtube_cookies_file
+            .as_deref()
+            .is_some_and(|f| !f.trim().is_empty())
+        {
+            Line::from(vec![
+                Span::styled("● ", Style::default().fg(rgb(GREEN))),
+                Span::styled(
+                    format!(
+                        "cookies file: {}",
+                        self.cfg.youtube_cookies_file.as_deref().unwrap()
+                    ),
+                    Style::default().fg(rgb(GREEN)),
+                ),
+            ])
         } else {
-            Line::from(vec![Span::styled("○ ", Style::default().fg(rgb(pal.dim))), Span::styled("none configured — set one above, then Save", Style::default().fg(rgb(pal.dim)))])
+            Line::from(vec![
+                Span::styled("○ ", Style::default().fg(rgb(pal.dim))),
+                Span::styled(
+                    "none configured — set one above, then Save",
+                    Style::default().fg(rgb(pal.dim)),
+                ),
+            ])
         };
         frame.render_widget(Paragraph::new(configured), rows[5]);
         frame.render_widget(
@@ -1372,8 +1784,18 @@ impl App {
 
     fn status_span(&self, ok: bool, text: String, pal: &Palette) -> Line<'static> {
         Line::from(vec![
-            Span::styled(if ok { "● " } else { "○ " }, Style::default().fg(rgb(if ok { GREEN } else { pal.dim }))),
-            Span::styled(text, if ok { Style::default().fg(rgb(GREEN)) } else { dim_style(pal) }),
+            Span::styled(
+                if ok { "● " } else { "○ " },
+                Style::default().fg(rgb(if ok { GREEN } else { pal.dim })),
+            ),
+            Span::styled(
+                text,
+                if ok {
+                    Style::default().fg(rgb(GREEN))
+                } else {
+                    dim_style(pal)
+                },
+            ),
         ])
     }
 
@@ -1384,15 +1806,32 @@ impl App {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
-                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
-                Constraint::Length(1), Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
             ])
             .split(inner);
         let mut w = self.field_label("Wrapper", false, pal);
-        w.spans.extend(self.status_span(self.status.wrapper_up,
-            if self.status.wrapper_up { format!("{} reachable", self.status.wrapper_url) }
-            else { format!("{} not reachable — s in Wrapper screen starts it", self.status.wrapper_url) }, pal).spans);
+        w.spans.extend(
+            self.status_span(
+                self.status.wrapper_up,
+                if self.status.wrapper_up {
+                    format!("{} reachable", self.status.wrapper_url)
+                } else {
+                    format!(
+                        "{} not reachable — s in Wrapper screen starts it",
+                        self.status.wrapper_url
+                    )
+                },
+                pal,
+            )
+            .spans,
+        );
         frame.render_widget(Paragraph::new(w), rows[0]);
         let mut s = self.field_label("Session", false, pal);
         let (ok, text) = if self.login.challenge_id.is_some() || self.status.apple_pending {
@@ -1408,7 +1847,10 @@ impl App {
         frame.render_widget(Paragraph::new(s), rows[1]);
         let mut g = self.field_label("gamdl", false, pal);
         let (ok, text) = if !self.status.gamdl {
-            (false, "not installed (uv tool install 'gamdl[widevine]')".to_string())
+            (
+                false,
+                "not installed (uv tool install 'gamdl[widevine]')".to_string(),
+            )
         } else if self.status.gamdl_configured {
             (true, "installed · auth/wrapper configured".to_string())
         } else {
@@ -1417,30 +1859,75 @@ impl App {
         g.spans.extend(self.status_span(ok, text, pal).spans);
         frame.render_widget(Paragraph::new(g), rows[2]);
 
-        frame.render_widget(Paragraph::new(self.field_label("Apple ID", self.login.apple_field == AP_ID, pal)), Rect { width: 12, ..rows[3] });
-        frame.render_widget(&self.apple_id_area, Rect { x: rows[3].x + 12, width: rows[3].width.saturating_sub(12), ..rows[3] });
+        frame.render_widget(
+            Paragraph::new(self.field_label("Apple ID", self.login.apple_field == AP_ID, pal)),
+            Rect {
+                width: 12,
+                ..rows[3]
+            },
+        );
+        frame.render_widget(
+            &self.apple_id_area,
+            Rect {
+                x: rows[3].x + 12,
+                width: rows[3].width.saturating_sub(12),
+                ..rows[3]
+            },
+        );
 
         let mut pw = self.field_label("Password", self.login.apple_field == AP_PASSWORD, pal);
         pw.spans.push(if self.login.apple_password.is_empty() {
             Span::styled("(empty)", dim_style(pal))
         } else {
-            Span::styled("•".repeat(self.login.apple_password.chars().count()), focus_style(pal))
+            Span::styled(
+                "•".repeat(self.login.apple_password.chars().count()),
+                focus_style(pal),
+            )
         });
         frame.render_widget(Paragraph::new(pw), rows[4]);
 
-        frame.render_widget(Paragraph::new(self.field_label("2FA code", self.login.apple_field == AP_CODE, pal)), Rect { width: 12, ..rows[5] });
+        frame.render_widget(
+            Paragraph::new(self.field_label("2FA code", self.login.apple_field == AP_CODE, pal)),
+            Rect {
+                width: 12,
+                ..rows[5]
+            },
+        );
         if self.login.challenge_id.is_some() {
-            frame.render_widget(&self.apple_code_area, Rect { x: rows[5].x + 12, width: rows[5].width.saturating_sub(12), ..rows[5] });
+            frame.render_widget(
+                &self.apple_code_area,
+                Rect {
+                    x: rows[5].x + 12,
+                    width: rows[5].width.saturating_sub(12),
+                    ..rows[5]
+                },
+            );
         } else {
             frame.render_widget(
-                Paragraph::new(Span::styled("(appears after Login, when Apple asks)", dim_style(pal))),
-                Rect { x: rows[5].x + 12, width: rows[5].width.saturating_sub(12), ..rows[5] });
+                Paragraph::new(Span::styled(
+                    "(appears after Login, when Apple asks)",
+                    dim_style(pal),
+                )),
+                Rect {
+                    x: rows[5].x + 12,
+                    width: rows[5].width.saturating_sub(12),
+                    ..rows[5]
+                },
+            );
         }
 
         let mut act = self.field_label("Action", self.login.apple_field == AP_ACTION, pal);
         act.spans.push(Span::styled(
-            if self.login.challenge_id.is_some() { "[ Submit 2FA code ]" } else { "[ Login via wrapper-v2 ]" },
-            if self.login.apple_field == AP_ACTION { focus_style(pal) } else { dim_style(pal) },
+            if self.login.challenge_id.is_some() {
+                "[ Submit 2FA code ]"
+            } else {
+                "[ Login via wrapper-v2 ]"
+            },
+            if self.login.apple_field == AP_ACTION {
+                focus_style(pal)
+            } else {
+                dim_style(pal)
+            },
         ));
         frame.render_widget(Paragraph::new(act), rows[6]);
         frame.render_widget(
@@ -1457,7 +1944,11 @@ impl App {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
             .split(area);
-        let title = if self.download_focus == DlFocus::Urls { "URLs (one per line) ▶" } else { "URLs (one per line)" };
+        let title = if self.download_focus == DlFocus::Urls {
+            "URLs (one per line) ▶"
+        } else {
+            "URLs (one per line)"
+        };
         let block = self.block(title);
         let inner = block.inner(cols[0]);
         frame.render_widget(block, cols[0]);
@@ -1467,9 +1958,10 @@ impl App {
         let right = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(5),
-                Constraint::Length(5),
-                Constraint::Length(5),
+                Constraint::Length(4),
+                Constraint::Length(4),
+                Constraint::Length(4),
+                Constraint::Length(6),
                 Constraint::Min(0),
             ])
             .split(cols[1]);
@@ -1479,13 +1971,17 @@ impl App {
         let mut apple = self.field_label("Format", apple_focus, pal);
         apple.spans.push(Span::styled(
             format!("◀ {} ▶", apple_format_label(apple_codec)),
-            if apple_focus { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
+            if apple_focus {
+                focus_style(pal)
+            } else {
+                Style::default().fg(rgb(pal.accent2))
+            },
         ));
         let apple_hint = if apple_codec.starts_with("alac") {
             if self.cfg.apple_to_flac {
-                "Lossless ALAC · converts to FLAC · needs wrapper-v2"
+                "ALAC -> FLAC · needs wrapper-v2"
             } else {
-                "Lossless ALAC · keeps ALAC file · needs wrapper-v2"
+                "ALAC kept as ALAC · wrapper-v2"
             }
         } else {
             "Apple Music link · gamdl"
@@ -1493,7 +1989,6 @@ impl App {
         frame.render_widget(
             Paragraph::new(vec![
                 apple,
-                Line::from(""),
                 Line::from(Span::styled(apple_hint, dim_style(pal))),
             ])
             .block(self.block("Apple Music")),
@@ -1504,24 +1999,98 @@ impl App {
         let mut yt = self.field_label("Format", yt_focus, pal);
         yt.spans.push(Span::styled(
             format!("◀ {} ▶", YT_FORMATS[self.dl_format_idx]),
-            if yt_focus { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
+            if yt_focus {
+                focus_style(pal)
+            } else {
+                Style::default().fg(rgb(pal.accent2))
+            },
         ));
         frame.render_widget(
             Paragraph::new(vec![
                 yt,
-                Line::from(""),
-                Line::from(Span::styled("Other links · rewritten to music.youtube.com", dim_style(pal))),
+                Line::from(Span::styled(
+                    "Other links · music.youtube.com",
+                    dim_style(pal),
+                )),
             ])
             .block(self.block("YouTube Music")),
             right[1],
         );
 
+        let phone_focus = self.download_focus == DlFocus::Phone;
+        let mut auto = self.field_label("Auto push", phone_focus, pal);
+        auto.spans.push(Span::styled(
+            if self.cfg.auto_push {
+                "◀ on ▶"
+            } else {
+                "◀ off ▶"
+            },
+            if phone_focus {
+                focus_style(pal)
+            } else if self.cfg.auto_push {
+                Style::default().fg(rgb(pal.accent2))
+            } else {
+                dim_style(pal)
+            },
+        ));
+        let mut dir_line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("{:<10}", "Phone dir"),
+                if phone_focus {
+                    focus_style(pal)
+                } else {
+                    dim_style(pal)
+                },
+            ),
+        ]);
+        dir_line.spans.push(Span::styled(
+            self.cfg.phone_music_dir.clone(),
+            if phone_focus {
+                focus_style(pal)
+            } else {
+                Style::default().fg(rgb(pal.accent2))
+            },
+        ));
+        if phone_focus {
+            dir_line
+                .spans
+                .push(Span::styled("  Enter edit · p push", dim_style(pal)));
+        }
+        let phone_block = if self.dl_phone_edit.is_some() {
+            self.block("Phone music dir — Enter save · Esc cancel")
+        } else {
+            self.block("Phone (adb)")
+        };
+        if let Some(edit) = self.dl_phone_edit.as_mut() {
+            let inner = phone_block.inner(right[2]);
+            frame.render_widget(phone_block, right[2]);
+            frame.render_widget(&*edit, inner);
+        } else {
+            frame.render_widget(
+                Paragraph::new(vec![auto, dir_line])
+                    .block(phone_block)
+                    .wrap(Wrap { trim: true }),
+                right[2],
+            );
+        }
+
         let start_focus = self.download_focus == DlFocus::Start;
         let mut start = self.field_label("Action", start_focus, pal);
         start.spans.push(Span::styled(
             "[ Start download ]",
-            if start_focus { focus_style(pal) } else { dim_style(pal) },
+            if start_focus {
+                focus_style(pal)
+            } else {
+                dim_style(pal)
+            },
         ));
+        let device = self
+            .cfg
+            .adb_device
+            .as_deref()
+            .filter(|d| !d.is_empty())
+            .unwrap_or("auto");
         frame.render_widget(
             Paragraph::new(vec![
                 start,
@@ -1529,27 +2098,56 @@ impl App {
                     format!("Save to: {}", self.cfg.download_dir),
                     dim_style(pal),
                 )),
-                Line::from(""),
+                Line::from(Span::styled(
+                    format!(
+                        "Phone: {} · adb {device} -> {}",
+                        if self.cfg.auto_push {
+                            "auto push on"
+                        } else {
+                            "auto push off"
+                        },
+                        self.cfg.phone_music_dir
+                    ),
+                    dim_style(pal),
+                )),
                 self.message_line(pal),
             ])
-            .block(self.block("Download")),
-            right[2],
+            .block(self.block("Download"))
+            .wrap(Wrap { trim: true }),
+            right[3],
         );
 
         let details = vec![
-            Line::from(Span::styled("Apple Music and YouTube Music use separate formats and downloaders.", dim_style(pal))),
-            Line::from(Span::styled(format!(
-                "Apple: {}",
-                apple_format_label(apple_codec)
-            ), Style::default().fg(rgb(pal.accent)))),
-            Line::from(Span::styled(format!(
-                "YouTube: {}",
-                YT_FORMATS[self.dl_format_idx]
-            ), Style::default().fg(rgb(pal.accent)))),
+            Line::from(Span::styled(
+                "Apple Music and YouTube Music use separate formats and downloaders.",
+                dim_style(pal),
+            )),
+            Line::from(Span::styled(
+                format!("Apple: {}", apple_format_label(apple_codec)),
+                Style::default().fg(rgb(pal.accent)),
+            )),
+            Line::from(Span::styled(
+                format!("YouTube: {}", YT_FORMATS[self.dl_format_idx]),
+                Style::default().fg(rgb(pal.accent)),
+            )),
+            Line::from(Span::styled(
+                format!(
+                    "Phone: {} · fast adb sync -> {}",
+                    if self.cfg.auto_push {
+                        "auto push after download"
+                    } else {
+                        "manual push (p)"
+                    },
+                    self.cfg.phone_music_dir
+                ),
+                Style::default().fg(rgb(pal.accent)),
+            )),
         ];
         frame.render_widget(
-            Paragraph::new(details).block(self.block("Current selection")).wrap(Wrap { trim: true }),
-            right[3],
+            Paragraph::new(details)
+                .block(self.block("Current selection"))
+                .wrap(Wrap { trim: true }),
+            right[4],
         );
     }
 
@@ -1559,14 +2157,24 @@ impl App {
             .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
             .split(area);
         let items: Vec<ListItem> = if self.queue_items.is_empty() {
-            vec![ListItem::new(Span::styled("Queue is empty — press a to add a URL", dim_style(pal)))]
+            vec![ListItem::new(Span::styled(
+                "Queue is empty — press a to add a URL",
+                dim_style(pal),
+            ))]
         } else {
-            self.queue_items.iter().enumerate()
-                .map(|(i, u)| ListItem::new(format!("{}. {}", i + 1, u))).collect()
+            self.queue_items
+                .iter()
+                .enumerate()
+                .map(|(i, u)| ListItem::new(format!("{}. {}", i + 1, u)))
+                .collect()
         };
         let list = List::new(items)
             .block(self.block(&format!("Queue ({})", self.queue_items.len())))
-            .highlight_style(Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))
+            .highlight_style(
+                Style::default()
+                    .fg(rgb(pal.accent))
+                    .add_modifier(Modifier::BOLD),
+            )
             .highlight_symbol("▶ ");
         let mut state = ListState::default();
         if !self.queue_items.is_empty() {
@@ -1578,18 +2186,30 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(5), Constraint::Min(0)])
             .split(cols[1]);
-        let title = if self.queue_add_focus { "Add URL ▶" } else { "Add URL (a)" };
+        let title = if self.queue_add_focus {
+            "Add URL ▶"
+        } else {
+            "Add URL (a)"
+        };
         let block = self.block(title);
         let inner = block.inner(right[0]);
         frame.render_widget(block, right[0]);
         frame.render_widget(&self.queue_add_area, inner);
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(Span::styled("r runs the queue (TUI suspends while downloading).", Style::default().fg(rgb(pal.dim)))),
-                Line::from(Span::styled("Failed items stay queued; run again to resume.", Style::default().fg(rgb(pal.dim)))),
+                Line::from(Span::styled(
+                    "r runs the queue (TUI suspends while downloading).",
+                    Style::default().fg(rgb(pal.dim)),
+                )),
+                Line::from(Span::styled(
+                    "Failed items stay queued; run again to resume.",
+                    Style::default().fg(rgb(pal.dim)),
+                )),
                 Line::from(""),
                 self.message_line(pal),
-            ]).block(self.block("Queue run")).wrap(Wrap { trim: true }),
+            ])
+            .block(self.block("Queue run"))
+            .wrap(Wrap { trim: true }),
             right[1],
         );
     }
@@ -1608,7 +2228,10 @@ impl App {
             Line::from(""),
             {
                 let mut l = self.field_label("Endpoint", false, pal);
-                l.spans.extend(self.status_span(self.status.wrapper_up, self.status.wrapper_url.clone(), pal).spans);
+                l.spans.extend(
+                    self.status_span(self.status.wrapper_up, self.status.wrapper_url.clone(), pal)
+                        .spans,
+                );
                 l
             },
             {
@@ -1617,16 +2240,24 @@ impl App {
                 l
             },
             Line::from(Span::styled(
-                if self.status.gamdl { "gamdl installed" } else { "gamdl not installed" },
-                Style::default().fg(rgb(pal.dim)))),
+                if self.status.gamdl {
+                    "gamdl installed"
+                } else {
+                    "gamdl not installed"
+                },
+                Style::default().fg(rgb(pal.dim)),
+            )),
             Line::from(Span::styled(
                 "s start · x stop (keeps session volume) · l logs · a login · r refresh",
-                Style::default().fg(rgb(pal.dim)))),
+                Style::default().fg(rgb(pal.dim)),
+            )),
             Line::from(""),
             self.message_line(pal),
         ];
         frame.render_widget(
-            Paragraph::new(lines).block(self.block("wrapper-v2 — Apple ALAC")).wrap(Wrap { trim: true }),
+            Paragraph::new(lines)
+                .block(self.block("wrapper-v2 — Apple ALAC"))
+                .wrap(Wrap { trim: true }),
             area,
         );
     }
@@ -1643,10 +2274,15 @@ impl App {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from("Lossy files are refused; ALAC is converted losslessly."),
-                Line::from(Span::styled("Enter converts (TUI suspends while ffmpeg runs) · Esc back", Style::default().fg(rgb(self.palette().dim)))),
+                Line::from(Span::styled(
+                    "Enter converts (TUI suspends while ffmpeg runs) · Esc back",
+                    Style::default().fg(rgb(self.palette().dim)),
+                )),
                 Line::from(""),
                 self.message_line(&self.palette()),
-            ]).block(self.block("Convert")).wrap(Wrap { trim: true }),
+            ])
+            .block(self.block("Convert"))
+            .wrap(Wrap { trim: true }),
             rows[1],
         );
     }
@@ -1664,7 +2300,11 @@ impl App {
         let tab_span = |active: bool, label: &str| {
             Span::styled(
                 format!("{} {label}", if active { "◆" } else { "○" }),
-                if active { focus_style(pal) } else { dim_style(pal) },
+                if active {
+                    focus_style(pal)
+                } else {
+                    dim_style(pal)
+                },
             )
         };
         let tabs = Line::from(vec![
@@ -1675,14 +2315,14 @@ impl App {
             tab_span(self.settings_tab == SettingTab::General, "General (g)"),
         ]);
         let head = if self.onboarding {
-            format!("Bulker {} — first-run setup (Esc saves and opens the menu)", crate::VERSION)
+            format!(
+                "Bulker {} — first-run setup (Esc saves and opens the menu)",
+                crate::VERSION
+            )
         } else {
             "Bulker — Settings".to_string()
         };
-        frame.render_widget(
-            Paragraph::new(tabs).block(self.block(&head)),
-            chunks[0],
-        );
+        frame.render_widget(Paragraph::new(tabs).block(self.block(&head)), chunks[0]);
 
         let fields = Self::setting_fields(self.settings_tab);
         let mut lines: Vec<Line> = Vec::new();
@@ -1692,7 +2332,11 @@ impl App {
             let mut line = self.field_label("", focused, pal);
             line.spans[1] = Span::styled(
                 format!("{:<18}", f.label),
-                if focused { focus_style(pal) } else { dim_style(pal) },
+                if focused {
+                    focus_style(pal)
+                } else {
+                    dim_style(pal)
+                },
             );
             let (vtext, vstyle) = match (f.kind, value.is_empty()) {
                 (_, true) => ("(unset)".to_string(), dim_style(pal)),
@@ -1728,7 +2372,9 @@ impl App {
             }
         );
         frame.render_widget(
-            Paragraph::new(lines).block(self.block(&title)).wrap(Wrap { trim: true }),
+            Paragraph::new(lines)
+                .block(self.block(&title))
+                .wrap(Wrap { trim: true }),
             chunks[1],
         );
 
@@ -1769,7 +2415,11 @@ impl App {
             .collect();
         let list = List::new(items)
             .block(self.block("Providers & accounts — actions"))
-            .highlight_style(Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))
+            .highlight_style(
+                Style::default()
+                    .fg(rgb(pal.accent))
+                    .add_modifier(Modifier::BOLD),
+            )
             .highlight_symbol("▶ ");
         let mut state = ListState::default();
         state.select(Some(self.provider_idx));
@@ -1794,14 +2444,23 @@ impl App {
             .as_deref()
             .is_some_and(|f| !f.trim().is_empty())
         {
-            (true, format!("cookies.txt: {}", self.cfg.youtube_cookies_file.as_deref().unwrap_or("")))
+            (
+                true,
+                format!(
+                    "cookies.txt: {}",
+                    self.cfg.youtube_cookies_file.as_deref().unwrap_or("")
+                ),
+            )
         } else {
             (false, "not configured — login to set cookies".to_string())
         };
         let (wr_ok, wr) = match self.provider_writable {
             Some(true) => (true, format!("{} (writable)", self.cfg.download_dir)),
             Some(false) => (false, format!("{} (NOT writable)", self.cfg.download_dir)),
-            None => (false, format!("{} (not checked — c)", self.cfg.download_dir)),
+            None => (
+                false,
+                format!("{} (not checked — c)", self.cfg.download_dir),
+            ),
         };
         let tool = |ok: bool| if ok { "yes" } else { "no" };
         let desc = PROVIDER_ACTIONS
@@ -1809,7 +2468,9 @@ impl App {
             .map(|a| a.1)
             .unwrap_or("");
         let mut apple_line = self.field_label("Apple", false, pal);
-        apple_line.spans.extend(self.status_span(apple.0, apple.1, pal).spans);
+        apple_line
+            .spans
+            .extend(self.status_span(apple.0, apple.1, pal).spans);
         let mut yt_line = self.field_label("YouTube", false, pal);
         yt_line.spans.extend(self.status_span(yt_ok, yt, pal).spans);
         let mut wr_line = self.field_label("Folder", false, pal);
@@ -1853,11 +2514,20 @@ impl App {
     }
 
     fn draw_help(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
-        let w = (area.width * 3 / 4).max(30).min(area.width.saturating_sub(4));
-        let h = (area.height * 3 / 4).max(10).min(area.height.saturating_sub(2));
+        let w = (area.width * 3 / 4)
+            .max(30)
+            .min(area.width.saturating_sub(4));
+        let h = (area.height * 3 / 4)
+            .max(10)
+            .min(area.height.saturating_sub(2));
         let x = area.x + (area.width.saturating_sub(w)) / 2;
         let y = area.y + (area.height.saturating_sub(h)) / 2;
-        let rect = Rect { x, y, width: w, height: h };
+        let rect = Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
         frame.render_widget(Clear, rect);
         let lines = vec![
             Line::from(Span::styled("Bulker — keys (?)", Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))),
@@ -1868,7 +2538,7 @@ impl App {
             Line::from("         1 YouTube / 2 Apple · r refresh"),
             Line::from("         YouTube: browser cookies (yt-dlp) or cookies.txt"),
             Line::from("         Apple: wrapper-v2 Apple ID + password + 6-digit 2FA"),
-            Line::from("Download: Tab to Apple/YouTube format · ←→ change · Enter/Ctrl+S start"),
+            Line::from("Download: Tab field · ←→ format/auto push · Enter edit dir · p push · Ctrl+S start"),
             Line::from("Queue:   a add · d remove · c clear · r run"),
             Line::from("Wrapper: s start · x stop · l logs · a apple login"),
             Line::from("Providers: Enter run · 1/2 login · 3 2FA code · c folder check · r refresh"),
@@ -1879,7 +2549,9 @@ impl App {
             Line::from(Span::styled("BULKER_TUI=0 or NO_COLOR or non-TTY falls back to the line menu.", Style::default().fg(rgb(pal.dim)))),
         ];
         frame.render_widget(
-            Paragraph::new(lines).block(self.block("Help")).wrap(Wrap { trim: true }),
+            Paragraph::new(lines)
+                .block(self.block("Help"))
+                .wrap(Wrap { trim: true }),
             rect,
         );
     }
@@ -1898,7 +2570,9 @@ fn rgb(c: (u8, u8, u8)) -> Color {
     Color::Rgb(c.0, c.1, c.2)
 }
 fn focus_style(pal: &Palette) -> Style {
-    Style::default().fg(rgb(pal.accent2)).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(rgb(pal.accent2))
+        .add_modifier(Modifier::BOLD)
 }
 fn dim_style(pal: &Palette) -> Style {
     Style::default().fg(rgb(pal.dim))
@@ -1930,7 +2604,10 @@ pub fn run(cfg: Config, path: PathBuf, initial: Initial) -> Result<(Config, i32)
         let key = match event::read() {
             Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => k,
             Ok(_) => continue,
-            Err(_) => { code = 1; break; }
+            Err(_) => {
+                code = 1;
+                break;
+            }
         };
         match app.handle_key(key) {
             Flow::Continue => {}
@@ -1951,16 +2628,60 @@ pub fn run(cfg: Config, path: PathBuf, initial: Initial) -> Result<(Config, i32)
 
 fn execute_external(app: &mut App, act: External) -> String {
     let code = match &act {
-        External::Download { urls, format, apple_codec } => {
+        External::Download {
+            urls,
+            format,
+            apple_codec,
+        } => {
             let opts = DownloadOptions {
                 format: Some(format.clone()),
                 apple_codec: Some(apple_codec.clone()),
                 ..Default::default()
             };
-            if engine::download_all(urls, &app.cfg, &opts) { 0 } else { 1 }
+            let base = app.cfg.download_dir();
+            let before = if app.cfg.auto_push {
+                util::collect_audio(&base)
+            } else {
+                Vec::new()
+            };
+            let ok = engine::download_all(urls, &app.cfg, &opts);
+            if ok && app.cfg.auto_push {
+                let new_files: Vec<_> = util::collect_audio(&base)
+                    .into_iter()
+                    .filter(|p| !before.contains(p))
+                    .collect();
+                if new_files.is_empty() {
+                    println!("No new audio files to push to phone.");
+                } else if let Err(e) =
+                    push::push_files(&new_files, &base, &app.cfg.phone_music_dir, &app.cfg, None)
+                {
+                    eprintln!("Phone push error: {e}");
+                }
+            }
+            if ok {
+                0
+            } else {
+                1
+            }
+        }
+        External::PushPhone => {
+            let base = app.cfg.download_dir();
+            let files = util::collect_audio(&base);
+            if files.is_empty() {
+                println!("No audio files in {}", base.display());
+                0
+            } else {
+                match push::push_files(&files, &base, &app.cfg.phone_music_dir, &app.cfg, None) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }
+            }
         }
         External::QueueRun => queue::run(&["run".to_string()], &app.cfg),
-        External::Convert(p) => audio::run_convert(&[p.clone()]),
+        External::Convert(p) => audio::run_convert(std::slice::from_ref(p)),
         External::Doctor => setup::run_doctor(&app.cfg, false),
         External::WrapperStart => wrapper::run(&["start".to_string()], &app.cfg),
         External::WrapperRestart => wrapper::run(&["restart".to_string()], &app.cfg),
@@ -2001,7 +2722,11 @@ mod tests {
 
     fn test_app() -> App {
         let cfg = Config::default();
-        App::new(cfg, PathBuf::from("/tmp/bulker-app-test.toml"), Initial::Menu)
+        App::new(
+            cfg,
+            PathBuf::from("/tmp/bulker-app-test.toml"),
+            Initial::Menu,
+        )
     }
 
     fn key(code: KeyCode) -> KeyEvent {

@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::util;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn devices() -> Result<Vec<(String, String)>, String> {
@@ -52,6 +52,132 @@ fn pick_device(preferred: Option<&str>, cfg: &Config) -> Result<String, String> 
     }
 }
 
+fn target_for(dest: &str, rel: &str) -> String {
+    match rel.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => format!("{dest}/{parent}"),
+        _ => dest.to_string(),
+    }
+}
+
+fn relative_path(base: &Path, file: &Path) -> String {
+    file.strip_prefix(base)
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            file.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .replace('\\', "/")
+}
+
+/// Push `files` (relative to `base`) to `dest` on the adb phone.
+///
+/// Fast path: create all remote folders in one `adb shell` call, then send
+/// files per target folder in one `adb push --sync` call. `--sync` skips
+/// files that did not change, so repeated pushes are cheap. If a batched
+/// push is rejected by an older adb, it falls back to one push per file.
+pub fn push_files(
+    files: &[PathBuf],
+    base: &Path,
+    dest: &str,
+    cfg: &Config,
+    device: Option<&str>,
+) -> Result<(), String> {
+    if files.is_empty() {
+        println!("No new audio files to push.");
+        return Ok(());
+    }
+    if !util::which("adb") {
+        return Err("adb not found on PATH".into());
+    }
+    let serial = pick_device(device, cfg)?;
+    let dest = dest.trim().trim_end_matches('/');
+    if dest.is_empty() {
+        return Err("phone destination folder is empty".into());
+    }
+
+    // Group files by remote folder, keeping relative paths (apple/, artist/…).
+    let mut groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for f in files {
+        let rel = relative_path(base, f);
+        let target = target_for(dest, &rel);
+        match groups.iter_mut().find(|(t, _)| *t == target) {
+            Some((_, list)) => list.push(f.clone()),
+            None => groups.push((target, vec![f.clone()])),
+        }
+    }
+
+    // Create every remote folder in one shell call.
+    let mut dirs: Vec<String> = vec![dest.to_string()];
+    for (target, _) in &groups {
+        if !dirs.contains(target) {
+            dirs.push(target.clone());
+        }
+    }
+    let mut shell = String::from("mkdir -p");
+    for d in &dirs {
+        shell.push(' ');
+        shell.push_str(&util::shell_quote(d));
+    }
+    let ok = Command::new("adb")
+        .args(["-s", &serial, "shell", &shell])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        return Err("failed to create phone directories".into());
+    }
+
+    let mut pushed = 0usize;
+    let mut failed = 0usize;
+    for (target, group) in &groups {
+        // One adb process per target folder with --sync (incremental, fast).
+        let mut batch = Command::new("adb");
+        batch.args(["-s", &serial, "push", "--sync"]);
+        for f in group {
+            batch.arg(f);
+        }
+        batch.arg(target);
+        if batch.status().is_ok_and(|s| s.success()) {
+            pushed += group.len();
+            println!("pushed {} file(s) -> phone:{target}", group.len());
+            continue;
+        }
+        // Older adb may reject --sync with many sources; retry per file.
+        for f in group {
+            let rel = relative_path(base, f);
+            let remote = format!("{dest}/{rel}");
+            let status = Command::new("adb")
+                .args(["-s", &serial, "push", "--sync"])
+                .arg(f)
+                .arg(&remote)
+                .status();
+            if matches!(status, Ok(s) if s.success()) {
+                pushed += 1;
+                println!("pushed: phone:{remote}");
+            } else {
+                let retry = Command::new("adb")
+                    .args(["-s", &serial, "push"])
+                    .arg(f)
+                    .arg(&remote)
+                    .status();
+                if matches!(retry, Ok(s) if s.success()) {
+                    pushed += 1;
+                    println!("pushed: phone:{remote}");
+                } else {
+                    eprintln!("failed: {}", f.display());
+                    failed += 1;
+                }
+            }
+        }
+    }
+    println!("Phone push done: {pushed} pushed, {failed} failed -> {dest}");
+    if failed > 0 {
+        Err(format!("{failed} file(s) failed to push to phone"))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn run_push(args: &[String], cfg: &Config) -> i32 {
     let mut dir: Option<PathBuf> = None;
     let mut dest: Option<String> = None;
@@ -89,84 +215,11 @@ pub fn run_push(args: &[String], cfg: &Config) -> i32 {
         );
         return 0;
     }
-    let serial = match pick_device(device.as_deref(), cfg) {
-        Ok(s) => s,
+    match push_files(&files, &dir, &dest, cfg, device.as_deref()) {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
-            return 1;
+            1
         }
-    };
-    if !util::which("adb") {
-        eprintln!("adb not found on PATH");
-        return 1;
-    }
-
-    let mut parents: Vec<String> = Vec::new();
-    for f in &files {
-        if let Ok(rel) = f.strip_prefix(&dir) {
-            if let Some(parent) = rel.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let p = parent.to_string_lossy().replace('\\', "/");
-                    let target = format!("{dest}/{p}");
-                    if !parents.contains(&target) {
-                        parents.push(target);
-                    }
-                }
-            }
-        }
-    }
-    if !parents.is_empty() {
-        let mut shell = String::from("mkdir -p");
-        for p in &parents {
-            shell.push(' ');
-            shell.push_str(&util::shell_quote(p));
-        }
-        let ok = Command::new("adb")
-            .args(["-s", &serial, "shell", &shell])
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            eprintln!("failed to create phone directories");
-            return 1;
-        }
-    }
-
-    let mut failed = 0;
-    for f in &files {
-        let rel = match f.strip_prefix(&dir) {
-            Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) => f
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        };
-        let target = format!("{dest}/{rel}");
-        let status = Command::new("adb")
-            .args(["-s", &serial, "push", "--sync"])
-            .arg(f)
-            .arg(&target)
-            .status();
-        if matches!(status, Ok(s) if s.success()) {
-            println!("pushed: {target}");
-        } else {
-            // Older adb may reject --sync after push on some versions.
-            let retry = Command::new("adb")
-                .args(["-s", &serial, "push"])
-                .arg(f)
-                .arg(&target)
-                .status();
-            if matches!(retry, Ok(s) if s.success()) {
-                println!("pushed: {target}");
-            } else {
-                eprintln!("failed: {}", f.display());
-                failed += 1;
-            }
-        }
-    }
-    println!("Done: {} pushed, {failed} failed", files.len() - failed);
-    if failed > 0 {
-        1
-    } else {
-        0
     }
 }

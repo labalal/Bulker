@@ -378,17 +378,28 @@ pub fn login_with_credentials(
         json_escape(username),
         json_escape(password)
     );
-    let reply = http_request(url, "POST", "/session/login", Some(&body), Duration::from_secs(30))
-        .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
+    let reply = http_request(
+        url,
+        "POST",
+        "/session/login",
+        Some(&body),
+        Duration::from_secs(30),
+    )
+    .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
     let mut outcome = login_outcome_from(reply.status, &reply.body);
     // A stale 2FA challenge from an earlier attempt keeps the single worker
     // busy (`worker_busy`). Cancel it and retry once so a fresh code is sent.
     if matches!(&outcome, Err(e) if e.contains("worker_busy")) {
         if let Some(id) = pending_challenge_id(url) {
             cancel_challenge(url, &id);
-            let reply =
-                http_request(url, "POST", "/session/login", Some(&body), Duration::from_secs(30))
-                    .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
+            let reply = http_request(
+                url,
+                "POST",
+                "/session/login",
+                Some(&body),
+                Duration::from_secs(30),
+            )
+            .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
             outcome = login_outcome_from(reply.status, &reply.body);
         }
     }
@@ -407,8 +418,14 @@ pub fn submit_challenge_code(
         json_escape(challenge_id),
         json_escape(code)
     );
-    let reply = http_request(url, "POST", "/session/challenge", Some(&body), Duration::from_secs(90))
-        .ok_or_else(|| "wrapper-v2 did not answer while submitting 2FA.".to_string())?;
+    let reply = http_request(
+        url,
+        "POST",
+        "/session/challenge",
+        Some(&body),
+        Duration::from_secs(90),
+    )
+    .ok_or_else(|| "wrapper-v2 did not answer while submitting 2FA.".to_string())?;
     challenge_outcome_from(reply.status, &reply.body)
 }
 
@@ -418,7 +435,13 @@ pub fn cancel_challenge(url: &str, challenge_id: &str) {
         "{{\"challenge_id\":\"{}\",\"code\":\"\"}}",
         json_escape(challenge_id)
     );
-    let _ = http_request(url, "POST", "/session/challenge", Some(&body), Duration::from_secs(30));
+    let _ = http_request(
+        url,
+        "POST",
+        "/session/challenge",
+        Some(&body),
+        Duration::from_secs(30),
+    );
 }
 
 fn complete_challenge(url: &str, initial_id: &str) -> i32 {
@@ -708,9 +731,11 @@ mod tests {
             LoginOutcome::Challenge("7".into())
         );
         assert!(login_outcome_from(202, "{}").is_err());
-        assert!(login_outcome_from(401, r#"{"error":{"code":"worker_busy"}}"#)
-            .unwrap_err()
-            .contains("worker_busy"));
+        assert!(
+            login_outcome_from(401, r#"{"error":{"code":"worker_busy"}}"#)
+                .unwrap_err()
+                .contains("worker_busy")
+        );
         assert_eq!(
             challenge_outcome_from(200, "{}").unwrap(),
             ChallengeOutcome::Authenticated

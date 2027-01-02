@@ -50,6 +50,9 @@ pub struct Config {
     pub adb_device: Option<String>,
     #[serde(default = "default_phone_dir")]
     pub phone_music_dir: String,
+    /// Push new downloads to the adb phone automatically after a download.
+    #[serde(default)]
+    pub auto_push: bool,
     /// Route yt-dlp downloads through aria2c when it is installed.
     #[serde(default)]
     pub use_aria2c: bool,
@@ -154,6 +157,7 @@ impl Default for Config {
             download_dir: default_download_dir(),
             adb_device: None,
             phone_music_dir: default_phone_dir(),
+            auto_push: false,
             use_aria2c: false,
             aria2c_connections: default_aria2c_connections(),
             rate_limit_kib: 0,

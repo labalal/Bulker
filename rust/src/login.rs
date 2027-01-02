@@ -225,7 +225,11 @@ impl LoginState {
     pub fn apply_youtube(&self, cfg: &mut Config) {
         if self.yt_source_file {
             cfg.browser.clear();
-            cfg.youtube_cookies_file = Some(config::expand_path(&self.yt_file).to_string_lossy().into_owned());
+            cfg.youtube_cookies_file = Some(
+                config::expand_path(&self.yt_file)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         } else {
             let name = BROWSERS[self.yt_browser_idx];
             cfg.browser = if self.yt_profile.trim().is_empty() {
@@ -244,13 +248,19 @@ impl LoginState {
                 self.apple_password.clear();
                 self.apple_code.clear();
                 self.apple_field = AP_ACTION;
-                self.set_message("[PASS] Apple session: authenticated — gamdl can use wrapper-v2 for ALAC.", false);
+                self.set_message(
+                    "[PASS] Apple session: authenticated — gamdl can use wrapper-v2 for ALAC.",
+                    false,
+                );
             }
             Ok(wrapper::LoginOutcome::Challenge(id)) => {
                 self.challenge_id = Some(id);
                 self.apple_password.clear();
                 self.apple_field = AP_CODE;
-                self.set_message("Apple sent a 2FA challenge — enter the 6-digit code from your device.", false);
+                self.set_message(
+                    "Apple sent a 2FA challenge — enter the 6-digit code from your device.",
+                    false,
+                );
             }
             Err(e) => self.set_message(format!("Login failed: {e}"), true),
         }
@@ -262,7 +272,10 @@ impl LoginState {
                 self.challenge_id = None;
                 self.apple_code.clear();
                 self.apple_field = AP_ACTION;
-                self.set_message("[PASS] Apple session: authenticated — gamdl can use wrapper-v2 for ALAC.", false);
+                self.set_message(
+                    "[PASS] Apple session: authenticated — gamdl can use wrapper-v2 for ALAC.",
+                    false,
+                );
             }
             Ok(wrapper::ChallengeOutcome::NextChallenge(id)) => {
                 self.challenge_id = Some(id);
@@ -277,7 +290,9 @@ impl LoginState {
                 self.apple_code.clear();
                 self.apple_field = AP_PASSWORD;
                 self.set_message(
-                    format!("Login failed: {e} — enter your password and press Login for a new code."),
+                    format!(
+                        "Login failed: {e} — enter your password and press Login for a new code."
+                    ),
                     true,
                 );
             }
@@ -332,7 +347,11 @@ pub fn refresh_status(cfg: &Config) -> Status {
         yt_dlp: util::which("yt-dlp"),
         gamdl: util::which("gamdl"),
         gamdl_configured: wrapper::gamdl_token_or_wrapper_configured(),
-        apple_session: if up && !pending { wrapper::session_state(&url) } else { None },
+        apple_session: if up && !pending {
+            wrapper::session_state(&url)
+        } else {
+            None
+        },
         wrapper_url: url,
         wrapper_up: up,
         apple_pending: pending,
@@ -349,10 +368,18 @@ struct Span {
 }
 
 fn sp(text: impl Into<String>, rgb: Option<(u8, u8, u8)>) -> Span {
-    Span { text: text.into(), rgb, bold: false }
+    Span {
+        text: text.into(),
+        rgb,
+        bold: false,
+    }
 }
 fn spb(text: impl Into<String>, rgb: (u8, u8, u8)) -> Span {
-    Span { text: text.into(), rgb: Some(rgb), bold: true }
+    Span {
+        text: text.into(),
+        rgb: Some(rgb),
+        bold: true,
+    }
 }
 fn plain_len(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.text.chars().count()).sum()
@@ -361,7 +388,11 @@ fn paint_span(s: &Span) -> String {
     match s.rgb {
         Some(rgb) => {
             let t = tui::paint(&s.text, rgb);
-            if s.bold { tui::bold(&t) } else { t }
+            if s.bold {
+                tui::bold(&t)
+            } else {
+                t
+            }
         }
         None => s.text.clone(),
     }
@@ -382,7 +413,10 @@ fn panel(title: &str, rows: Vec<Vec<Span>>, width: usize, pal: &Palette) -> Stri
     let head_plain = format!("╭─ {title} ");
     let dashes = width.saturating_sub(head_plain.chars().count() + 1);
     let mut out = String::new();
-    out.push_str(&tui::paint(&format!("{head_plain}{}╮", "─".repeat(dashes)), border));
+    out.push_str(&tui::paint(
+        &format!("{head_plain}{}╮", "─".repeat(dashes)),
+        border,
+    ));
     out.push('\n');
     for row in rows {
         let inner = width.saturating_sub(4);
@@ -397,7 +431,10 @@ fn panel(title: &str, rows: Vec<Vec<Span>>, width: usize, pal: &Palette) -> Stri
         out.push_str(&tui::paint("│", border));
         out.push('\n');
     }
-    out.push_str(&tui::paint(&format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border));
+    out.push_str(&tui::paint(
+        &format!("╰{}╯", "─".repeat(width.saturating_sub(2))),
+        border,
+    ));
     out.push('\n');
     out
 }
@@ -405,11 +442,21 @@ fn panel(title: &str, rows: Vec<Vec<Span>>, width: usize, pal: &Palette) -> Stri
 fn row_label(label: &str, focused: bool, pal: &Palette) -> Vec<Span> {
     let marker = if focused { "▶" } else { " " };
     let rgb = if focused { pal.accent } else { pal.dim };
-    vec![sp(format!("{marker} "), Some(rgb)), spb(format!("{label:<10}"), if focused { pal.accent2 } else { pal.dim })]
+    vec![
+        sp(format!("{marker} "), Some(rgb)),
+        spb(
+            format!("{label:<10}"),
+            if focused { pal.accent2 } else { pal.dim },
+        ),
+    ]
 }
 
 fn dot(ok: bool, pal: &Palette) -> Span {
-    if ok { sp("●", Some(GREEN)) } else { sp("○", Some(pal.dim)) }
+    if ok {
+        sp("●", Some(GREEN))
+    } else {
+        sp("○", Some(pal.dim))
+    }
 }
 
 fn field_row(
@@ -432,33 +479,66 @@ fn field_row(
     row
 }
 
-pub fn render(state: &LoginState, cfg: &Config, status: &Status, pal: &Palette, width: usize) -> String {
+pub fn render(
+    state: &LoginState,
+    cfg: &Config,
+    status: &Status,
+    pal: &Palette,
+    width: usize,
+) -> String {
     let mut out = String::new();
     // Header / tabs panel.
     let yt_on = state.tab == Tab::Youtube;
     let tabs = vec![vec![
-        if yt_on { spb("◆ YouTube Music", pal.accent) } else { sp("○ YouTube Music", Some(pal.dim)) },
+        if yt_on {
+            spb("◆ YouTube Music", pal.accent)
+        } else {
+            sp("○ YouTube Music", Some(pal.dim))
+        },
         sp("   ", None),
-        if yt_on { sp("○ Apple Music", Some(pal.dim)) } else { spb("◆ Apple Music", pal.accent) },
+        if yt_on {
+            sp("○ Apple Music", Some(pal.dim))
+        } else {
+            spb("◆ Apple Music", pal.accent)
+        },
     ]];
     out.push_str(&panel("Bulker — Login", tabs, width, pal));
 
     match state.tab {
-        Tab::Youtube => out.push_str(&panel("YouTube Music — cookies", youtube_rows(state, cfg, status, width, pal), width, pal)),
-        Tab::Apple => out.push_str(&panel("Apple Music — wrapper-v2 + gamdl", apple_rows(state, cfg, status, width, pal), width, pal)),
+        Tab::Youtube => out.push_str(&panel(
+            "YouTube Music — cookies",
+            youtube_rows(state, cfg, status, width, pal),
+            width,
+            pal,
+        )),
+        Tab::Apple => out.push_str(&panel(
+            "Apple Music — wrapper-v2 + gamdl",
+            apple_rows(state, cfg, status, width, pal),
+            width,
+            pal,
+        )),
     }
 
     // Session / message panel.
     let mut rows: Vec<Vec<Span>> = Vec::new();
     if !state.message.is_empty() {
         let rgb = if state.message_err { RED } else { GREEN };
-        rows.push(vec![spb(truncate(&state.message, width.saturating_sub(6)), rgb)]);
+        rows.push(vec![spb(
+            truncate(&state.message, width.saturating_sub(6)),
+            rgb,
+        )]);
     } else {
         rows.push(vec![
             dot(status.yt_dlp, pal),
-            sp(format!(" yt-dlp{}   ", if status.yt_dlp { "" } else { " missing" }), Some(pal.dim)),
+            sp(
+                format!(" yt-dlp{}   ", if status.yt_dlp { "" } else { " missing" }),
+                Some(pal.dim),
+            ),
             dot(status.gamdl, pal),
-            sp(format!(" gamdl{}", if status.gamdl { "" } else { " missing" }), Some(pal.dim)),
+            sp(
+                format!(" gamdl{}", if status.gamdl { "" } else { " missing" }),
+                Some(pal.dim),
+            ),
         ]);
     }
     out.push_str(&panel("Session", rows, width, pal));
@@ -467,82 +547,219 @@ pub fn render(state: &LoginState, cfg: &Config, status: &Status, pal: &Palette, 
         Tab::Youtube => "h/l tabs · j/k fields · ←/→ choose · Enter edit/save · r refresh · q back",
         Tab::Apple => "h/l tabs · j/k fields · Enter edit/login · s start · r refresh · q back",
     };
-    out.push_str(&tui::paint(&truncate(footer, width.saturating_sub(1)), pal.dim));
+    out.push_str(&tui::paint(
+        &truncate(footer, width.saturating_sub(1)),
+        pal.dim,
+    ));
     out.push('\n');
     out
 }
 
-fn youtube_rows(state: &LoginState, cfg: &Config, _status: &Status, width: usize, pal: &Palette) -> Vec<Vec<Span>> {
+fn youtube_rows(
+    state: &LoginState,
+    cfg: &Config,
+    _status: &Status,
+    width: usize,
+    pal: &Palette,
+) -> Vec<Vec<Span>> {
     let dim = pal.dim;
     let choice = |on: bool, label: &str| {
-        if on { spb(format!("◉ {label}"), pal.accent2) } else { sp(format!("○ {label}"), Some(dim)) }
+        if on {
+            spb(format!("◉ {label}"), pal.accent2)
+        } else {
+            sp(format!("○ {label}"), Some(dim))
+        }
     };
     let na = |on: bool, text: String| {
-        if on { sp(text, Some(pal.accent2)) } else { sp(text, Some(dim)) }
+        if on {
+            sp(text, Some(pal.accent2))
+        } else {
+            sp(text, Some(dim))
+        }
     };
-    let profile = if state.yt_profile.trim().is_empty() { "(default profile)".to_string() } else { state.yt_profile.clone() };
-    let configured = if !cfg.browser.trim().is_empty() {
-        vec![dot(true, pal), sp(format!(" browser: {}", cfg.browser), Some(GREEN))]
-    } else if cfg.youtube_cookies_file.as_deref().is_some_and(|f| !f.trim().is_empty()) {
-        vec![dot(true, pal), sp(format!(" cookies file: {}", cfg.youtube_cookies_file.as_deref().unwrap()), Some(GREEN))]
+    let profile = if state.yt_profile.trim().is_empty() {
+        "(default profile)".to_string()
     } else {
-        vec![dot(false, pal), sp(" none configured — set one below, then Enter on Save", Some(dim))]
+        state.yt_profile.clone()
+    };
+    let configured = if !cfg.browser.trim().is_empty() {
+        vec![
+            dot(true, pal),
+            sp(format!(" browser: {}", cfg.browser), Some(GREEN)),
+        ]
+    } else if cfg
+        .youtube_cookies_file
+        .as_deref()
+        .is_some_and(|f| !f.trim().is_empty())
+    {
+        vec![
+            dot(true, pal),
+            sp(
+                format!(
+                    " cookies file: {}",
+                    cfg.youtube_cookies_file.as_deref().unwrap()
+                ),
+                Some(GREEN),
+            ),
+        ]
+    } else {
+        vec![
+            dot(false, pal),
+            sp(
+                " none configured — set one below, then Enter on Save",
+                Some(dim),
+            ),
+        ]
     };
     let mut rows = vec![
-        field_row(state, state.yt_field == YT_SOURCE, width, pal, "Source",
-            vec![choice(!state.yt_source_file, "Browser cookies"), sp("  ", None), choice(state.yt_source_file, "cookies.txt file")]),
-        field_row(state, state.yt_field == YT_BROWSER, width, pal, "Browser",
-            vec![na(!state.yt_source_file, format!("▶ {}", BROWSERS[state.yt_browser_idx]))]),
-        field_row(state, state.yt_field == YT_PROFILE, width, pal, "Profile",
-            vec![na(!state.yt_source_file, profile)]),
-        field_row(state, state.yt_field == YT_FILE, width, pal, "File",
-            vec![na(state.yt_source_file, state.yt_file.clone())]),
-        field_row(state, state.yt_field == YT_ACTION, width, pal, "Action",
-            vec![if state.yt_field == YT_ACTION { spb("[ Save & verify with yt-dlp ]", pal.accent) } else { sp("[ Save & verify with yt-dlp ]", Some(dim)) }]),
+        field_row(
+            state,
+            state.yt_field == YT_SOURCE,
+            width,
+            pal,
+            "Source",
+            vec![
+                choice(!state.yt_source_file, "Browser cookies"),
+                sp("  ", None),
+                choice(state.yt_source_file, "cookies.txt file"),
+            ],
+        ),
+        field_row(
+            state,
+            state.yt_field == YT_BROWSER,
+            width,
+            pal,
+            "Browser",
+            vec![na(
+                !state.yt_source_file,
+                format!("▶ {}", BROWSERS[state.yt_browser_idx]),
+            )],
+        ),
+        field_row(
+            state,
+            state.yt_field == YT_PROFILE,
+            width,
+            pal,
+            "Profile",
+            vec![na(!state.yt_source_file, profile)],
+        ),
+        field_row(
+            state,
+            state.yt_field == YT_FILE,
+            width,
+            pal,
+            "File",
+            vec![na(state.yt_source_file, state.yt_file.clone())],
+        ),
+        field_row(
+            state,
+            state.yt_field == YT_ACTION,
+            width,
+            pal,
+            "Action",
+            vec![if state.yt_field == YT_ACTION {
+                spb("[ Save & verify with yt-dlp ]", pal.accent)
+            } else {
+                sp("[ Save & verify with yt-dlp ]", Some(dim))
+            }],
+        ),
         configured,
-        vec![sp("Sign in at music.youtube.com in that browser; yt-dlp reads", Some(dim))],
-        vec![sp("its cookies directly. Bulker stores no cookies.", Some(dim))],
+        vec![sp(
+            "Sign in at music.youtube.com in that browser; yt-dlp reads",
+            Some(dim),
+        )],
+        vec![sp(
+            "its cookies directly. Bulker stores no cookies.",
+            Some(dim),
+        )],
     ];
     if state.yt_source_file {
-        rows.push(vec![sp("Export a Netscape cookies.txt from your browser first.", Some(dim))]);
+        rows.push(vec![sp(
+            "Export a Netscape cookies.txt from your browser first.",
+            Some(dim),
+        )]);
     }
     rows
 }
 
-fn apple_rows(state: &LoginState, _cfg: &Config, status: &Status, width: usize, pal: &Palette) -> Vec<Vec<Span>> {
+fn apple_rows(
+    state: &LoginState,
+    _cfg: &Config,
+    status: &Status,
+    width: usize,
+    pal: &Palette,
+) -> Vec<Vec<Span>> {
     let dim = pal.dim;
     let wrapper_row = if status.wrapper_up {
-        vec![dot(true, pal), sp(format!(" {} reachable", status.wrapper_url), Some(GREEN))]
+        vec![
+            dot(true, pal),
+            sp(format!(" {} reachable", status.wrapper_url), Some(GREEN)),
+        ]
     } else {
-        vec![dot(false, pal), sp(format!(" {} not reachable — press s to start", status.wrapper_url), Some(RED))]
+        vec![
+            dot(false, pal),
+            sp(
+                format!(" {} not reachable — press s to start", status.wrapper_url),
+                Some(RED),
+            ),
+        ]
     };
     let session_row = if state.challenge_id.is_some() || status.apple_pending {
-        vec![sp("◆", Some(pal.accent)), sp(" 2FA login pending — finish it here", Some(pal.accent2))]
+        vec![
+            sp("◆", Some(pal.accent)),
+            sp(" 2FA login pending — finish it here", Some(pal.accent2)),
+        ]
     } else {
         match status.apple_session.as_deref() {
             Some("authenticated") => vec![dot(true, pal), sp(" authenticated", Some(GREEN))],
             Some(s) => vec![dot(false, pal), sp(format!(" {s}"), Some(dim))],
-            None => vec![dot(false, pal), sp(" unknown (wrapper not answering)", Some(dim))],
+            None => vec![
+                dot(false, pal),
+                sp(" unknown (wrapper not answering)", Some(dim)),
+            ],
         }
     };
     let gamdl_row = if !status.gamdl {
-        vec![dot(false, pal), sp(" gamdl not installed (uv tool install 'gamdl[widevine]')", Some(dim))]
+        vec![
+            dot(false, pal),
+            sp(
+                " gamdl not installed (uv tool install 'gamdl[widevine]')",
+                Some(dim),
+            ),
+        ]
     } else if status.gamdl_configured {
-        vec![dot(true, pal), sp(" installed · auth/wrapper configured", Some(GREEN))]
+        vec![
+            dot(true, pal),
+            sp(" installed · auth/wrapper configured", Some(GREEN)),
+        ]
     } else {
-        vec![dot(false, pal), sp(" installed · not configured yet", Some(dim))]
+        vec![
+            dot(false, pal),
+            sp(" installed · not configured yet", Some(dim)),
+        ]
     };
     let pw = if state.apple_password.is_empty() {
         sp("(empty)", Some(dim))
     } else {
-        sp("•".repeat(state.apple_password.chars().count()), Some(pal.accent2))
+        sp(
+            "•".repeat(state.apple_password.chars().count()),
+            Some(pal.accent2),
+        )
     };
     let code_row = if state.challenge_id.is_some() {
-        if state.apple_code.is_empty() { sp("(6 digits)", Some(dim)) } else { sp(state.apple_code.clone(), Some(pal.accent2)) }
+        if state.apple_code.is_empty() {
+            sp("(6 digits)", Some(dim))
+        } else {
+            sp(state.apple_code.clone(), Some(pal.accent2))
+        }
     } else {
         sp("(appears after Login, when Apple asks)", Some(dim))
     };
-    let action = if state.challenge_id.is_some() { "[ Submit 2FA code ]" } else { "[ Login via wrapper-v2 ]" };
+    let action = if state.challenge_id.is_some() {
+        "[ Submit 2FA code ]"
+    } else {
+        "[ Login via wrapper-v2 ]"
+    };
     vec![
         field_row(state, false, width, pal, "Wrapper", wrapper_row),
         // session/gamdl rows align under the Wrapper value column (empty label)
@@ -556,14 +773,54 @@ fn apple_rows(state: &LoginState, _cfg: &Config, status: &Status, width: usize, 
             r.extend(gamdl_row);
             r
         },
-        field_row(state, state.apple_field == AP_ID, width, pal, "Apple ID",
-            vec![if state.apple_id.is_empty() { sp("(empty — Enter to type)", Some(dim)) } else { sp(state.apple_id.clone(), Some(pal.accent2)) }]),
-        field_row(state, state.apple_field == AP_PASSWORD, width, pal, "Password", vec![pw]),
-        field_row(state, state.apple_field == AP_CODE, width, pal, "2FA code", vec![code_row]),
-        field_row(state, state.apple_field == AP_ACTION, width, pal, "Action",
-            vec![if state.apple_field == AP_ACTION { spb(action, pal.accent) } else { sp(action, Some(dim)) }]),
-        vec![sp("Password goes only to loopback wrapper-v2; never saved.", Some(dim))],
-        vec![sp("ALAC needs this session; AAC needs gamdl auth.", Some(dim))],
+        field_row(
+            state,
+            state.apple_field == AP_ID,
+            width,
+            pal,
+            "Apple ID",
+            vec![if state.apple_id.is_empty() {
+                sp("(empty — Enter to type)", Some(dim))
+            } else {
+                sp(state.apple_id.clone(), Some(pal.accent2))
+            }],
+        ),
+        field_row(
+            state,
+            state.apple_field == AP_PASSWORD,
+            width,
+            pal,
+            "Password",
+            vec![pw],
+        ),
+        field_row(
+            state,
+            state.apple_field == AP_CODE,
+            width,
+            pal,
+            "2FA code",
+            vec![code_row],
+        ),
+        field_row(
+            state,
+            state.apple_field == AP_ACTION,
+            width,
+            pal,
+            "Action",
+            vec![if state.apple_field == AP_ACTION {
+                spb(action, pal.accent)
+            } else {
+                sp(action, Some(dim))
+            }],
+        ),
+        vec![sp(
+            "Password goes only to loopback wrapper-v2; never saved.",
+            Some(dim),
+        )],
+        vec![sp(
+            "ALAC needs this session; AAC needs gamdl auth.",
+            Some(dim),
+        )],
     ]
 }
 
@@ -583,12 +840,23 @@ fn edit_focused(state: &mut LoginState) {
         Tab::Youtube => match state.yt_field {
             YT_PROFILE => {
                 let cur = state.yt_profile.clone();
-                let v = apply(&cur, util::read_line(&format!("Browser profile [{}] (empty=keep, -=clear): ", if cur.is_empty() { "default" } else { &cur })), false);
+                let v = apply(
+                    &cur,
+                    util::read_line(&format!(
+                        "Browser profile [{}] (empty=keep, -=clear): ",
+                        if cur.is_empty() { "default" } else { &cur }
+                    )),
+                    false,
+                );
                 state.yt_profile = v;
             }
             YT_FILE => {
                 let cur = state.yt_file.clone();
-                let v = apply(&cur, util::read_line(&format!("Cookies file [{cur}] (empty=keep, -=clear): ")), false);
+                let v = apply(
+                    &cur,
+                    util::read_line(&format!("Cookies file [{cur}] (empty=keep, -=clear): ")),
+                    false,
+                );
                 if !v.is_empty() {
                     state.yt_file = v;
                 }
@@ -598,15 +866,32 @@ fn edit_focused(state: &mut LoginState) {
         Tab::Apple => match state.apple_field {
             AP_ID => {
                 let cur = state.apple_id.clone();
-                state.apple_id = apply(&cur, util::read_line(&format!("Apple ID email [{}] (empty=keep, -=clear): ", if cur.is_empty() { "empty" } else { &cur })), false).trim().to_string();
+                state.apple_id = apply(
+                    &cur,
+                    util::read_line(&format!(
+                        "Apple ID email [{}] (empty=keep, -=clear): ",
+                        if cur.is_empty() { "empty" } else { &cur }
+                    )),
+                    false,
+                )
+                .trim()
+                .to_string();
             }
             AP_PASSWORD => {
                 let cur = state.apple_password.clone();
-                state.apple_password = apply(&cur, util::read_secret("Apple ID password (hidden; empty=keep, -=clear): "), true);
+                state.apple_password = apply(
+                    &cur,
+                    util::read_secret("Apple ID password (hidden; empty=keep, -=clear): "),
+                    true,
+                );
             }
             AP_CODE => {
                 let cur = state.apple_code.clone();
-                let v = apply(&cur, util::read_line("6-digit 2FA code (empty=keep, -=clear): "), false);
+                let v = apply(
+                    &cur,
+                    util::read_line("6-digit 2FA code (empty=keep, -=clear): "),
+                    false,
+                );
                 state.apple_code = v.chars().filter(|c| c.is_ascii_digit()).collect();
             }
             _ => {}
@@ -632,7 +917,11 @@ fn activate(state: &mut LoginState, cfg: &mut Config, path: &Path, status: &mut 
         Tab::Apple => {
             let url = wrapper::endpoint_url(cfg);
             if let Some(challenge) = state.challenge_id.clone().or_else(|| {
-                if status.apple_pending { wrapper::pending_challenge_id(&url) } else { None }
+                if status.apple_pending {
+                    wrapper::pending_challenge_id(&url)
+                } else {
+                    None
+                }
             }) {
                 state.challenge_id = Some(challenge.clone());
                 let code = state.apple_code.trim().to_string();
@@ -646,11 +935,20 @@ fn activate(state: &mut LoginState, cfg: &mut Config, path: &Path, status: &mut 
                 state.apply_challenge_outcome(outcome);
             } else {
                 if state.apple_id.trim().is_empty() || state.apple_password.is_empty() {
-                    state.set_message("Enter your Apple ID email and password first (Enter on each field).", true);
+                    state.set_message(
+                        "Enter your Apple ID email and password first (Enter on each field).",
+                        true,
+                    );
                     return;
                 }
-                println!("Signing in through wrapper-v2 at {url} … (password is not saved by Bulker)");
-                let outcome = wrapper::login_with_credentials(&url, state.apple_id.trim(), &state.apple_password);
+                println!(
+                    "Signing in through wrapper-v2 at {url} … (password is not saved by Bulker)"
+                );
+                let outcome = wrapper::login_with_credentials(
+                    &url,
+                    state.apple_id.trim(),
+                    &state.apple_password,
+                );
                 state.apply_login_outcome(outcome);
             }
             *status = refresh_status(cfg);
@@ -662,9 +960,15 @@ fn start_wrapper(state: &mut LoginState, cfg: &Config, status: &mut Status) {
     let rc = wrapper::run(&["start".to_string()], cfg);
     *status = refresh_status(cfg);
     if rc == 0 && status.wrapper_up {
-        state.set_message(format!("[PASS] wrapper-v2 reachable at {}", status.wrapper_url), false);
+        state.set_message(
+            format!("[PASS] wrapper-v2 reachable at {}", status.wrapper_url),
+            false,
+        );
     } else {
-        state.set_message("Wrapper start failed — check `bulker-rs wrapper logs`.", true);
+        state.set_message(
+            "Wrapper start failed — check `bulker-rs wrapper logs`.",
+            true,
+        );
     }
 }
 
@@ -736,7 +1040,9 @@ fn read_key_byte(input: &mut impl Read) -> Option<u8> {
 /// One keypress in raw mode -> Action. Arrow escape sequences are read inline.
 fn read_action(state: &LoginState) -> Action {
     let mut stdin = std::io::stdin().lock();
-    let Some(b) = read_key_byte(&mut stdin) else { return Action::Quit };
+    let Some(b) = read_key_byte(&mut stdin) else {
+        return Action::Quit;
+    };
     match b {
         3 => Action::Quit, // Ctrl-C
         b'\r' | b'\n' => Action::Activate,
@@ -850,7 +1156,11 @@ pub fn run(args: &[String], cfg: &mut Config, path: &Path) -> i32 {
         }
         print!("{}", render(&state, cfg, &status, &pal, term_width()));
         let _ = std::io::stdout().flush();
-        let action = if raw { read_action(&state) } else { read_action_line(&state) };
+        let action = if raw {
+            read_action(&state)
+        } else {
+            read_action_line(&state)
+        };
         if action == Action::Refresh {
             status = refresh_status(cfg);
             if state.tab == Tab::Apple && state.challenge_id.is_none() && status.apple_pending {
@@ -924,7 +1234,11 @@ mod tests {
         cfg.browser = "firefox".into();
         st.apply_youtube(&mut cfg);
         assert!(cfg.browser.is_empty());
-        assert!(cfg.youtube_cookies_file.as_deref().unwrap().ends_with("cookies.txt"));
+        assert!(cfg
+            .youtube_cookies_file
+            .as_deref()
+            .unwrap()
+            .ends_with("cookies.txt"));
     }
 
     #[test]
@@ -993,7 +1307,10 @@ mod tests {
         assert!(text.contains("Apple ID"), "{text}");
         assert!(text.contains("me@icloud.com"), "{text}");
         assert!(text.contains("•••••••"), "{text}");
-        assert!(!text.contains("hunter2"), "password leaked into render:\n{text}");
+        assert!(
+            !text.contains("hunter2"),
+            "password leaked into render:\n{text}"
+        );
         assert!(text.contains("YouTube Music") && text.contains("Apple Music"));
         for line in text.lines() {
             assert!(line.chars().count() <= 78, "panel overflow ({line})");

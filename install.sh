@@ -10,7 +10,7 @@
 set -eu
 
 REPO="labalal/Bulker"
-VERSION="${BULKER_VERSION:-v1.3.0-beta.1}"
+VERSION="${BULKER_VERSION:-v1.3.0-beta.2}"
 PREFIX="$HOME/.local"
 SYSTEM=0
 DEPS=1
