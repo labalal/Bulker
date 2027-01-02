@@ -276,14 +276,14 @@ pub fn print_status(cfg: &Config) {
         }
     }
     if up {
-        if pending_challenge(&url).is_some() {
+        if pending_challenge_id(&url).is_some() {
             // While a challenge is pending the single native worker is
             // blocked waiting for the code, so /session replies worker_busy.
             println!("  [WARN] Apple session: 2FA login pending — run `bulker-rs wrapper auth` and enter the 6-digit code");
         } else {
             match session_state(&url) {
                 Some(s) if s == "logged_out" => {
-                    println!("  [WARN] Apple session: logged_out — run `bulker-rs wrapper auth` (or `gamdl auth`) and sign in through the wrapper (needed for ALAC)")
+                    println!("  [WARN] Apple session: logged_out — run `bulker-rs login apple` (or `bulker-rs wrapper auth`) and sign in through the wrapper (needed for ALAC)")
                 }
                 Some(s) => println!("  [PASS] Apple session: {s}"),
                 None => println!("  Apple session: unknown (no /session response)"),
@@ -307,7 +307,10 @@ pub fn print_status(cfg: &Config) {
     }
 }
 
-fn pending_challenge(url: &str) -> Option<String> {
+/// Challenge id of a login already in progress (2FA waiting), if any.
+/// While one is pending, `/session` replies `worker_busy`, so callers
+/// must check this before reading the session state.
+pub fn pending_challenge_id(url: &str) -> Option<String> {
     let reply = http_request(
         url,
         "GET",
@@ -322,6 +325,90 @@ fn pending_challenge(url: &str) -> Option<String> {
     }
 }
 
+/// Outcome of `POST /session/login`: signed in, or Apple wants a 2FA code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginOutcome {
+    Authenticated,
+    Challenge(String),
+}
+
+/// Outcome of `POST /session/challenge`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChallengeOutcome {
+    Authenticated,
+    NextChallenge(String),
+    /// Wrong/expired code shape: same challenge, the caller may retry.
+    Retry(String),
+}
+
+fn login_outcome_from(status: u16, body: &str) -> Result<LoginOutcome, String> {
+    match status {
+        200 => Ok(LoginOutcome::Authenticated),
+        202 => json_string_field(body, "challenge_id")
+            .map(LoginOutcome::Challenge)
+            .ok_or_else(|| "wrapper-v2 asked for 2FA but sent no challenge id.".to_string()),
+        _ => Err(describe_api_error(body)),
+    }
+}
+
+fn challenge_outcome_from(status: u16, body: &str) -> Result<ChallengeOutcome, String> {
+    match status {
+        200 => Ok(ChallengeOutcome::Authenticated),
+        202 => json_string_field(body, "challenge_id")
+            .map(ChallengeOutcome::NextChallenge)
+            .ok_or_else(|| {
+                "wrapper-v2 asked for another 2FA code but sent no challenge id.".to_string()
+            }),
+        400 if json_string_field(body, "code").as_deref() == Some("invalid_auth_code") => {
+            Ok(ChallengeOutcome::Retry(describe_api_error(body)))
+        }
+        _ => Err(describe_api_error(body)),
+    }
+}
+
+/// Sign in to wrapper-v2 with an Apple ID. The password is only sent to
+/// the loopback wrapper and is never stored by Bulker.
+pub fn login_with_credentials(
+    url: &str,
+    username: &str,
+    password: &str,
+) -> Result<LoginOutcome, String> {
+    let body = format!(
+        "{{\"username\":\"{}\",\"password\":\"{}\"}}",
+        json_escape(username),
+        json_escape(password)
+    );
+    let reply = http_request(url, "POST", "/session/login", Some(&body), Duration::from_secs(30))
+        .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
+    drop(body);
+    login_outcome_from(reply.status, &reply.body)
+}
+
+/// Submit a 6-digit 2FA code for a pending challenge.
+pub fn submit_challenge_code(
+    url: &str,
+    challenge_id: &str,
+    code: &str,
+) -> Result<ChallengeOutcome, String> {
+    let body = format!(
+        "{{\"challenge_id\":\"{}\",\"code\":\"{}\"}}",
+        json_escape(challenge_id),
+        json_escape(code)
+    );
+    let reply = http_request(url, "POST", "/session/challenge", Some(&body), Duration::from_secs(90))
+        .ok_or_else(|| "wrapper-v2 did not answer while submitting 2FA.".to_string())?;
+    challenge_outcome_from(reply.status, &reply.body)
+}
+
+/// Cancel a pending challenge (empty code), as the old CLI prompt did.
+pub fn cancel_challenge(url: &str, challenge_id: &str) {
+    let body = format!(
+        "{{\"challenge_id\":\"{}\",\"code\":\"\"}}",
+        json_escape(challenge_id)
+    );
+    let _ = http_request(url, "POST", "/session/challenge", Some(&body), Duration::from_secs(30));
+}
+
 fn complete_challenge(url: &str, initial_id: &str) -> i32 {
     let mut challenge_id = initial_id.to_string();
     println!("Apple 2FA challenge is pending.");
@@ -329,17 +416,7 @@ fn complete_challenge(url: &str, initial_id: &str) -> i32 {
         let code = util::read_line("6-digit 2FA code (empty cancels): ").unwrap_or_default();
         let code = code.trim();
         if code.is_empty() {
-            let body = format!(
-                "{{\"challenge_id\":\"{}\",\"code\":\"\"}}",
-                json_escape(&challenge_id)
-            );
-            let _ = http_request(
-                url,
-                "POST",
-                "/session/challenge",
-                Some(&body),
-                Duration::from_secs(30),
-            );
+            cancel_challenge(url, &challenge_id);
             println!("Login cancelled.");
             return 1;
         }
@@ -347,45 +424,18 @@ fn complete_challenge(url: &str, initial_id: &str) -> i32 {
             println!("Enter exactly 6 digits.");
             continue;
         }
-        let body = format!(
-            "{{\"challenge_id\":\"{}\",\"code\":\"{}\"}}",
-            json_escape(&challenge_id),
-            json_escape(code)
-        );
-        let Some(reply) = http_request(
-            url,
-            "POST",
-            "/session/challenge",
-            Some(&body),
-            Duration::from_secs(90),
-        ) else {
-            eprintln!("wrapper-v2 did not answer while submitting 2FA.");
-            return 1;
-        };
-        match reply.status {
-            200 => {
+        match submit_challenge_code(url, &challenge_id, code) {
+            Ok(ChallengeOutcome::Authenticated) => {
                 println!("[PASS] Apple session: authenticated");
                 return 0;
             }
-            202 => match json_string_field(&reply.body, "challenge_id") {
-                Some(next) => {
-                    println!("Apple asked for another 2FA code.");
-                    challenge_id = next;
-                }
-                None => {
-                    eprintln!("wrapper-v2 asked for another 2FA code but sent no challenge id.");
-                    return 1;
-                }
-            },
-            400 => {
-                eprintln!("{}", describe_api_error(&reply.body));
-                if json_string_field(&reply.body, "code").as_deref() == Some("invalid_auth_code") {
-                    continue;
-                }
-                return 1;
+            Ok(ChallengeOutcome::NextChallenge(next)) => {
+                println!("Apple asked for another 2FA code.");
+                challenge_id = next;
             }
-            _ => {
-                eprintln!("Login failed: {}", describe_api_error(&reply.body));
+            Ok(ChallengeOutcome::Retry(msg)) => eprintln!("{msg}"),
+            Err(e) => {
+                eprintln!("Login failed: {e}");
                 return 1;
             }
         }
@@ -404,7 +454,7 @@ fn relogin(cfg: &Config) -> i32 {
         eprintln!("wrapper auth needs an interactive terminal for the Apple ID and 2FA prompt.");
         return 1;
     }
-    if let Some(id) = pending_challenge(&url) {
+    if let Some(id) = pending_challenge_id(&url) {
         println!("Finishing the pending wrapper-v2 login.");
         return complete_challenge(&url, &id);
     }
@@ -433,39 +483,17 @@ fn relogin(cfg: &Config) -> i32 {
         }
     };
     println!("Signing in through wrapper-v2. The password is not saved by Bulker.");
-    let body = format!(
-        "{{\"username\":\"{}\",\"password\":\"{}\"}}",
-        json_escape(&username),
-        json_escape(&password)
-    );
-    let reply = http_request(
-        &url,
-        "POST",
-        "/session/login",
-        Some(&body),
-        Duration::from_secs(30),
-    );
-    drop(body);
+    let outcome = login_with_credentials(&url, &username, &password);
     drop(password);
-    let Some(reply) = reply else {
-        eprintln!("wrapper-v2 did not answer at {url}.");
-        return 1;
-    };
-    match reply.status {
-        200 => {
+    match outcome {
+        Ok(LoginOutcome::Authenticated) => {
             println!("[PASS] Apple session: authenticated");
             println!("gamdl can now use wrapper-v2 for Apple Music ALAC.");
             0
         }
-        202 => match json_string_field(&reply.body, "challenge_id") {
-            Some(id) => complete_challenge(&url, &id),
-            None => {
-                eprintln!("wrapper-v2 asked for 2FA but sent no challenge id.");
-                1
-            }
-        },
-        _ => {
-            eprintln!("Login failed: {}", describe_api_error(&reply.body));
+        Ok(LoginOutcome::Challenge(id)) => complete_challenge(&url, &id),
+        Err(e) => {
+            eprintln!("Login failed: {e}");
             1
         }
     }
@@ -627,6 +655,35 @@ mod tests {
         );
         let err = describe_api_error(r#"{"error":{"code":"worker_busy"}}"#);
         assert!(err.contains("worker_busy"));
+    }
+
+    #[test]
+    fn maps_login_and_challenge_outcomes() {
+        assert_eq!(
+            login_outcome_from(200, "{}").unwrap(),
+            LoginOutcome::Authenticated
+        );
+        assert_eq!(
+            login_outcome_from(202, r#"{"challenge_id":"7"}"#).unwrap(),
+            LoginOutcome::Challenge("7".into())
+        );
+        assert!(login_outcome_from(202, "{}").is_err());
+        assert!(login_outcome_from(401, r#"{"error":{"code":"worker_busy"}}"#)
+            .unwrap_err()
+            .contains("worker_busy"));
+        assert_eq!(
+            challenge_outcome_from(200, "{}").unwrap(),
+            ChallengeOutcome::Authenticated
+        );
+        assert_eq!(
+            challenge_outcome_from(202, r#"{"challenge_id":"8"}"#).unwrap(),
+            ChallengeOutcome::NextChallenge("8".into())
+        );
+        match challenge_outcome_from(400, r#"{"error":{"code":"invalid_auth_code"}}"#).unwrap() {
+            ChallengeOutcome::Retry(m) => assert!(m.contains("invalid_auth_code"), "{m}"),
+            other => panic!("expected Retry, got {other:?}"),
+        }
+        assert!(challenge_outcome_from(400, r#"{"error":{"code":"worker_busy"}}"#).is_err());
     }
 
     #[test]

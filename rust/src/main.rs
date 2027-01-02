@@ -7,6 +7,7 @@ mod apple;
 mod audio;
 mod config;
 mod engine;
+mod login;
 mod push;
 mod queue;
 mod setup;
@@ -30,6 +31,7 @@ fn usage() {
 usage: bulker-rs [command]\n\n\
   (no command)                 open the guided menu (runs setup on first use)\n\
   setup                        walkthrough: browser cookies, Apple wrapper, quality\n\
+  login [youtube|apple]        login screen: YouTube cookies / Apple Music (wrapper-v2 + gamdl)\n\
   doctor [--online]            check tools, auth, wrapper-v2\n\
   music [options] [URL ...]    download Apple Music (gamdl) / YouTube (yt-dlp)\n\
       --format opus|flac|mp3|m4a\n\
@@ -165,8 +167,9 @@ fn run_menu() -> i32 {
             &format!("{} (auto|apple|youtube)", pal.name),
             &pal,
         );
+        tui::item("8", "Login", "YouTube cookies / Apple Music", &pal);
         tui::item("0", "Quit", "leave Bulker", &pal);
-        match util::read_line("Choose 0-7: ").as_deref() {
+        match util::read_line("Choose 0-8: ").as_deref() {
             None | Some("0") | Some("q") => return 0,
             Some("1") => {
                 let urls = read_urls();
@@ -216,7 +219,13 @@ fn run_menu() -> i32 {
                     _ => None,
                 };
                 if let Some(c) = cmd {
-                    let _ = wrapper::run(&[c.to_string()], &cfg);
+                    if c == "auth" {
+                        // Apple login lives in the login screen now;
+                        // `bulker-rs wrapper auth` remains the CLI form.
+                        let _ = login::run(&["apple".to_string()], &mut cfg, &path);
+                    } else {
+                        let _ = wrapper::run(&[c.to_string()], &cfg);
+                    }
                 }
             }
             Some("5") => {
@@ -241,7 +250,10 @@ fn run_menu() -> i32 {
                     Err(e) => eprintln!("  Could not save theme: {e}"),
                 }
             }
-            Some(other) => println!("  '{other}' is not 0-7, try again."),
+            Some("8") => {
+                let _ = login::run(&[], &mut cfg, &path);
+            }
+            Some(other) => println!("  '{other}' is not 0-8, try again."),
         }
     }
 }
@@ -275,6 +287,10 @@ fn main() {
                     1
                 }
             }
+        }
+        "login" => {
+            let (mut cfg, path, _) = Config::load();
+            login::run(&args[1..], &mut cfg, &path)
         }
         "doctor" => {
             let (cfg, _, _) = Config::load();

@@ -44,7 +44,7 @@ fn gamdl_ready() -> Result<(), String> {
     }
     if !wrapper::gamdl_token_or_wrapper_configured() {
         return Err(format!(
-            "gamdl is not authenticated — run `bulker-rs wrapper auth` or `gamdl auth` first (config: {})",
+            "gamdl is not authenticated — run `bulker-rs login apple` (wrapper-v2 + gamdl) or `gamdl auth` first (config: {})",
             config::gamdl_config_path().display()
         ));
     }
@@ -115,7 +115,7 @@ pub fn download(urls: &[String], cfg: &Config, opts: &Options) -> Result<(), Str
         }
         if wrapper::session_state(&endpoint).as_deref() == Some("logged_out") {
             eprintln!(
-                "warning: wrapper Apple session is logged_out — run `bulker-rs wrapper auth` to sign in."
+                "warning: wrapper Apple session is logged_out — run `bulker-rs login apple` to sign in."
             );
         }
     }
