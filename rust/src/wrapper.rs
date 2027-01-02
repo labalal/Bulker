@@ -380,8 +380,20 @@ pub fn login_with_credentials(
     );
     let reply = http_request(url, "POST", "/session/login", Some(&body), Duration::from_secs(30))
         .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
+    let mut outcome = login_outcome_from(reply.status, &reply.body);
+    // A stale 2FA challenge from an earlier attempt keeps the single worker
+    // busy (`worker_busy`). Cancel it and retry once so a fresh code is sent.
+    if matches!(&outcome, Err(e) if e.contains("worker_busy")) {
+        if let Some(id) = pending_challenge_id(url) {
+            cancel_challenge(url, &id);
+            let reply =
+                http_request(url, "POST", "/session/login", Some(&body), Duration::from_secs(30))
+                    .ok_or_else(|| format!("wrapper-v2 did not answer at {url}."))?;
+            outcome = login_outcome_from(reply.status, &reply.body);
+        }
+    }
     drop(body);
-    login_outcome_from(reply.status, &reply.body)
+    outcome
 }
 
 /// Submit a 6-digit 2FA code for a pending challenge.

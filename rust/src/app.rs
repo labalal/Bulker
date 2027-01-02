@@ -22,6 +22,7 @@ use crate::{audio, queue, setup, util, wrapper, youtube};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
+    widgets::BorderType,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
@@ -31,14 +32,52 @@ use ratatui_textarea::{CursorMove, TextArea};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-const GREEN: (u8, u8, u8) = (72, 199, 142);
-const RED: (u8, u8, u8) = (255, 90, 90);
+const GREEN: (u8, u8, u8) = (184, 187, 38);
+const RED: (u8, u8, u8) = (251, 73, 52);
 const YT_FORMATS: &[&str] = youtube::FORMATS;
+/// Apple Music formats offered in the Download screen. Default AAC first,
+/// then one Right key press selects ALAC Lossless.
+const APPLE_FORMATS: &[&str] = &[
+    "aac",
+    "alac-lossless",
+    "alac-hires",
+    "alac",
+    "aac-he",
+    "aac-web",
+    "aac-he-web",
+    "atmos",
+    "ac3",
+    "aac-binaural",
+    "aac-downmix",
+    "aac-he-binaural",
+    "aac-he-downmix",
+];
+
+fn apple_format_label(codec: &str) -> &'static str {
+    match codec {
+        "alac-lossless" => "ALAC Lossless",
+        "alac-hires" => "ALAC Hi-Res Lossless",
+        "alac" => "ALAC (auto)",
+        "aac" => "AAC 256k",
+        "aac-he" => "AAC HE",
+        "aac-web" => "AAC Web",
+        "aac-he-web" => "AAC HE Web",
+        "atmos" => "Dolby Atmos",
+        "ac3" => "AC-3",
+        "aac-binaural" => "AAC Binaural",
+        "aac-downmix" => "AAC Downmix",
+        "aac-he-binaural" => "AAC HE Binaural",
+        "aac-he-downmix" => "AAC HE Downmix",
+        _ => "Apple codec",
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Initial {
     Menu,
     Login(Tab),
+    /// First run: open the in-TUI setup screen (Settings in setup mode).
+    Setup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,17 +140,17 @@ const GENERAL_SETTING_FIELDS: &[SettingField] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DlFocus {
     Urls,
-    Format,
+    Apple,
+    Youtube,
     Start,
 }
 
 #[derive(Debug)]
 enum External {
-    Download { urls: Vec<String>, format: String },
+    Download { urls: Vec<String>, format: String, apple_codec: String },
     QueueRun,
     Convert(String),
     Doctor,
-    Setup,
     WrapperStart,
     WrapperRestart,
     WrapperStop,
@@ -179,6 +218,7 @@ pub struct App {
     download_area: TextArea<'static>,
     download_focus: DlFocus,
     dl_format_idx: usize,
+    dl_apple_idx: usize,
     // Queue
     queue_items: Vec<String>,
     queue_idx: usize,
@@ -190,6 +230,8 @@ pub struct App {
     settings_tab: SettingTab,
     settings_idx: usize,
     settings_edit_area: Option<TextArea<'static>>,
+    /// True while the first-run setup is open; config saves on finish only.
+    onboarding: bool,
     // Provider & account screen
     provider_idx: usize,
     provider_writable: Option<bool>,
@@ -214,15 +256,17 @@ fn area_line(area: &TextArea) -> String {
 impl App {
     pub fn new(cfg: Config, path: PathBuf, initial: Initial) -> Self {
         let tab = match initial {
-            Initial::Menu => Tab::Youtube,
+            Initial::Menu | Initial::Setup => Tab::Youtube,
             Initial::Login(t) => t,
         };
         let state = LoginState::new(&cfg, tab);
         let status = login::refresh_status(&cfg);
+        let onboarding = matches!(initial, Initial::Setup);
         let mut app = Self {
             screen: match initial {
                 Initial::Menu => Screen::Menu,
                 Initial::Login(_) => Screen::Login,
+                Initial::Setup => Screen::Settings,
             },
             menu_idx: 0,
             yt_profile_area: make_area(&state.yt_profile, "(default profile)"),
@@ -244,14 +288,19 @@ impl App {
                 .iter()
                 .position(|f| *f == cfg.youtube_format)
                 .unwrap_or(0),
+            dl_apple_idx: APPLE_FORMATS
+                .iter()
+                .position(|f| *f == cfg.apple_codec)
+                .unwrap_or(0),
             queue_items: Vec::new(),
             queue_idx: 0,
             queue_add_focus: false,
             queue_add_area: make_area("", "https://… (Enter adds)"),
             convert_area: make_area("", "~/MusicDownloads/apple/song.m4a"),
-            settings_tab: SettingTab::Apple,
+            settings_tab: if onboarding { SettingTab::General } else { SettingTab::Apple },
             settings_idx: 0,
             settings_edit_area: None,
+            onboarding,
             provider_idx: 0,
             provider_writable: None,
             help: false,
@@ -373,9 +422,17 @@ impl App {
                         self.screen = Screen::Provider;
                         Flow::Continue
                     }
-                    6 => { self.screen = Screen::Settings; Flow::Continue }
+                    6 => { self.onboarding = false; self.screen = Screen::Settings; Flow::Continue }
                     7 => Flow::External(External::Doctor),
-                    8 => Flow::External(External::Setup),
+                    8 => {
+                        // Guided setup runs inside the TUI (Settings in setup mode).
+                        self.onboarding = true;
+                        self.settings_tab = SettingTab::General;
+                        self.settings_idx = 0;
+                        self.settings_edit_area = None;
+                        self.screen = Screen::Settings;
+                        Flow::Continue
+                    }
                     9 => { self.cycle_theme(); Flow::Continue }
                     _ => Flow::Quit,
                 }
@@ -561,7 +618,12 @@ impl App {
                         wrapper::cancel_challenge(&url, &id);
                         self.login.challenge_id = None;
                         self.login.apple_code.clear();
-                        self.set_msg("Cancelled the pending Apple 2FA challenge.", false);
+                        self.login.apple_field = AP_PASSWORD;
+                        self.apple_code_area = make_area("", "6-digit code");
+                        self.set_msg(
+                            "Cancelled the pending Apple 2FA challenge. Enter your password and press Login for a new code.",
+                            false,
+                        );
                     }
                     None => self.set_msg("No 2FA challenge is pending.", true),
                 }
@@ -584,12 +646,28 @@ impl App {
                 let url = wrapper::endpoint_url(&self.cfg);
                 if let Some(challenge) = self.login.challenge_id.clone() {
                     let code = self.login.apple_code.trim().to_string();
+                    if code.is_empty() {
+                        // Empty code cancels the pending challenge and returns
+                        // to the login form so Apple can send a fresh code.
+                        wrapper::cancel_challenge(&url, &challenge);
+                        self.login.challenge_id = None;
+                        self.login.apple_code.clear();
+                        self.login.apple_field = AP_PASSWORD;
+                        self.apple_code_area = make_area("", "6-digit code");
+                        self.set_msg(
+                            "Cancelled the pending Apple 2FA challenge. Enter your password and press Login for a new code.",
+                            false,
+                        );
+                        self.refresh();
+                        return;
+                    }
                     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                         self.set_msg("Enter exactly 6 digits for the 2FA code.", true);
                         return;
                     }
                     let outcome = wrapper::submit_challenge_code(&url, &challenge, &code);
                     self.login.apply_challenge_outcome(outcome);
+                    self.apple_code_area = make_area("", "6-digit code");
                 } else {
                     if self.login.apple_id.trim().is_empty() || self.login.apple_password.is_empty() {
                         self.set_msg("Enter your Apple ID email and password first.", true);
@@ -603,6 +681,7 @@ impl App {
                     self.login.apply_login_outcome(outcome);
                     // Password field must not retain the secret after a try.
                     self.apple_pw_area = make_area("", "Apple ID password");
+                    self.apple_code_area = make_area("", "6-digit code");
                 }
                 self.set_msg(self.login.message.clone(), self.login.message_err);
                 self.refresh();
@@ -716,12 +795,14 @@ impl App {
             KeyCode::Esc => { self.goto_menu(); return Flow::Continue; }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.download_focus = match (self.download_focus, key.code) {
-                    (DlFocus::Urls, KeyCode::Tab) => DlFocus::Format,
-                    (DlFocus::Format, KeyCode::Tab) => DlFocus::Start,
+                    (DlFocus::Urls, KeyCode::Tab) => DlFocus::Apple,
+                    (DlFocus::Apple, KeyCode::Tab) => DlFocus::Youtube,
+                    (DlFocus::Youtube, KeyCode::Tab) => DlFocus::Start,
                     (DlFocus::Start, KeyCode::Tab) => DlFocus::Urls,
                     (DlFocus::Urls, _) => DlFocus::Start,
-                    (DlFocus::Format, _) => DlFocus::Urls,
-                    (DlFocus::Start, _) => DlFocus::Format,
+                    (DlFocus::Apple, _) => DlFocus::Urls,
+                    (DlFocus::Youtube, _) => DlFocus::Apple,
+                    (DlFocus::Start, _) => DlFocus::Youtube,
                 };
                 return Flow::Continue;
             }
@@ -737,23 +818,71 @@ impl App {
             return Flow::External(External::Download {
                 urls,
                 format: YT_FORMATS[self.dl_format_idx].to_string(),
+                apple_codec: APPLE_FORMATS[self.dl_apple_idx].to_string(),
             });
         }
         match self.download_focus {
             DlFocus::Urls => { self.download_area.input(key); }
-            DlFocus::Format => match key.code {
+            DlFocus::Apple => match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    let n = APPLE_FORMATS.len() as i32;
+                    self.dl_apple_idx = (self.dl_apple_idx as i32 - 1).rem_euclid(n) as usize;
+                    self.save_apple_format();
+                }
+                KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                    self.dl_apple_idx = (self.dl_apple_idx + 1) % APPLE_FORMATS.len();
+                    self.save_apple_format();
+                }
+                _ => {}
+            },
+            DlFocus::Youtube => match key.code {
                 KeyCode::Left | KeyCode::Char('h') => {
                     let n = YT_FORMATS.len() as i32;
                     self.dl_format_idx = (self.dl_format_idx as i32 - 1).rem_euclid(n) as usize;
+                    self.save_youtube_format();
                 }
                 KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
                     self.dl_format_idx = (self.dl_format_idx + 1) % YT_FORMATS.len();
+                    self.save_youtube_format();
                 }
                 _ => {}
             },
             DlFocus::Start => {}
         }
         Flow::Continue
+    }
+
+    /// Apple codec chosen on the Download screen. Clears codec priority so
+    /// the chosen codec (for example ALAC Lossless) really applies, and saves it.
+    fn save_apple_format(&mut self) {
+        let codec = APPLE_FORMATS[self.dl_apple_idx].to_string();
+        self.cfg.apple_codec = codec.clone();
+        self.cfg.apple_priority = None;
+        // Choosing ALAC on the Download screen keeps the original ALAC file;
+        // it does not transcode to FLAC.
+        if codec.starts_with("alac") {
+            self.cfg.apple_to_flac = false;
+        }
+        match self.cfg.save(&self.path) {
+            Ok(()) => self.set_msg(
+                format!(
+                    "Apple Music format: {}{}",
+                    apple_format_label(&codec),
+                    if codec.starts_with("alac") && !self.cfg.apple_to_flac { " (ALAC kept, no FLAC)" } else { "" }
+                ),
+                false,
+            ),
+            Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
+        }
+    }
+
+    fn save_youtube_format(&mut self) {
+        let fmt = YT_FORMATS[self.dl_format_idx].to_string();
+        self.cfg.youtube_format = fmt.clone();
+        match self.cfg.save(&self.path) {
+            Ok(()) => self.set_msg(format!("YouTube Music format: {fmt}"), false),
+            Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
+        }
     }
 
     // ---- queue ----
@@ -896,6 +1025,13 @@ impl App {
 
     fn apply_setting(&mut self, key: &str, value: &str) {
         match setup::set_config(&mut self.cfg, key, value) {
+            Ok(()) if self.onboarding => self.set_msg(
+                format!(
+                    "Set {key} = {} (saved when you finish setup)",
+                    if value.is_empty() { "(unset)" } else { value }
+                ),
+                false,
+            ),
             Ok(()) => match self.cfg.save(&self.path) {
                 Ok(()) => self.set_msg(
                     format!("Saved {key} = {}", if value.is_empty() { "(unset)" } else { value }),
@@ -904,6 +1040,23 @@ impl App {
                 Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
             },
             Err(e) => self.set_msg(format!("{key}: {e}"), true),
+        }
+    }
+
+    /// Leave setup mode, save config.toml, and open the menu. The saved file
+    /// makes later sessions skip first-run setup.
+    fn finish_onboarding(&mut self) {
+        match self.cfg.save(&self.path) {
+            Ok(()) => {
+                self.onboarding = false;
+                self.refresh();
+                self.screen = Screen::Menu;
+                self.set_msg(
+                    "Setup saved to config.toml. Use Login or Providers & accounts to sign in.",
+                    false,
+                );
+            }
+            Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
         }
     }
 
@@ -952,7 +1105,13 @@ impl App {
         }
         let fields = Self::setting_fields(self.settings_tab);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if self.onboarding {
+                    self.finish_onboarding();
+                } else {
+                    self.goto_menu();
+                }
+            }
             KeyCode::Tab | KeyCode::Char('>') => {
                 self.settings_tab = match self.settings_tab {
                     SettingTab::Apple => SettingTab::YouTube,
@@ -995,6 +1154,7 @@ impl App {
         let pal = self.palette();
         Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .title(title.to_string())
             .border_style(Style::default().fg(rgb(pal.accent2)))
     }
@@ -1002,6 +1162,11 @@ impl App {
     fn draw(&mut self, frame: &mut Frame) {
         let pal = self.palette();
         let area = frame.area();
+        // Gruvbox dark background and warm foreground for the whole screen.
+        frame.render_widget(
+            Block::default().style(Style::default().bg(rgb(pal.bg)).fg(rgb(pal.fg))),
+            area,
+        );
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(0), Constraint::Length(1)])
@@ -1019,7 +1184,7 @@ impl App {
         let footer = match self.screen {
             Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
             Screen::Login => "Tab/↑↓ field · ←→/Space choose · Enter confirm · 1/2 tabs · r refresh · ? help · Esc back",
-            Screen::Download => "Tab focus · Ctrl+S start · ←→ format · ? help · Esc back",
+            Screen::Download => "Tab focus (URLs → Apple → YouTube → Start) · ←→ change format · Enter/Ctrl+S start · ? help · Esc back",
             Screen::Queue => "j/k select · a add · d remove · c clear · r run · Esc back",
             Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
             Screen::Convert => "Enter convert · Esc back",
@@ -1281,7 +1446,7 @@ impl App {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled("Password goes only to loopback wrapper-v2; never saved. Start it from the Wrapper screen (s).", Style::default().fg(rgb(pal.dim)))),
-                Line::from(Span::styled("ALAC needs this session; AAC needs gamdl auth.", Style::default().fg(rgb(pal.dim)))),
+                Line::from(Span::styled("ALAC needs this session; AAC needs gamdl auth. Empty 2FA code + Enter cancels the old challenge and starts a new login.", Style::default().fg(rgb(pal.dim)))),
             ]).wrap(Wrap { trim: true }),
             rows[7],
         );
@@ -1290,7 +1455,7 @@ impl App {
     fn draw_download(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
+            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
             .split(area);
         let title = if self.download_focus == DlFocus::Urls { "URLs (one per line) ▶" } else { "URLs (one per line)" };
         let block = self.block(title);
@@ -1298,30 +1463,93 @@ impl App {
         frame.render_widget(block, cols[0]);
         frame.render_widget(&self.download_area, inner);
 
-        let mut fmt = self.field_label("Format", self.download_focus == DlFocus::Format, pal);
-        fmt.spans.push(Span::styled(
-            format!("◀ {} ▶", YT_FORMATS[self.dl_format_idx]),
-            if self.download_focus == DlFocus::Format { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
+        // Apple-style grouped cards on the right: one clear section per provider.
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(5),
+                Constraint::Length(5),
+                Constraint::Length(5),
+                Constraint::Min(0),
+            ])
+            .split(cols[1]);
+
+        let apple_codec = APPLE_FORMATS[self.dl_apple_idx];
+        let apple_focus = self.download_focus == DlFocus::Apple;
+        let mut apple = self.field_label("Format", apple_focus, pal);
+        apple.spans.push(Span::styled(
+            format!("◀ {} ▶", apple_format_label(apple_codec)),
+            if apple_focus { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
         ));
-        let mut start = self.field_label("Action", self.download_focus == DlFocus::Start, pal);
+        let apple_hint = if apple_codec.starts_with("alac") {
+            if self.cfg.apple_to_flac {
+                "Lossless ALAC · converts to FLAC · needs wrapper-v2"
+            } else {
+                "Lossless ALAC · keeps ALAC file · needs wrapper-v2"
+            }
+        } else {
+            "Apple Music link · gamdl"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                apple,
+                Line::from(""),
+                Line::from(Span::styled(apple_hint, dim_style(pal))),
+            ])
+            .block(self.block("Apple Music")),
+            right[0],
+        );
+
+        let yt_focus = self.download_focus == DlFocus::Youtube;
+        let mut yt = self.field_label("Format", yt_focus, pal);
+        yt.spans.push(Span::styled(
+            format!("◀ {} ▶", YT_FORMATS[self.dl_format_idx]),
+            if yt_focus { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
+        ));
+        frame.render_widget(
+            Paragraph::new(vec![
+                yt,
+                Line::from(""),
+                Line::from(Span::styled("Other links · rewritten to music.youtube.com", dim_style(pal))),
+            ])
+            .block(self.block("YouTube Music")),
+            right[1],
+        );
+
+        let start_focus = self.download_focus == DlFocus::Start;
+        let mut start = self.field_label("Action", start_focus, pal);
         start.spans.push(Span::styled(
             "[ Start download ]",
-            if self.download_focus == DlFocus::Start { focus_style(pal) } else { dim_style(pal) },
+            if start_focus { focus_style(pal) } else { dim_style(pal) },
         ));
-        let lines = vec![
-            fmt,
-            Line::from(""),
-            start,
-            Line::from(""),
-            Line::from(Span::styled("Apple links go to gamdl; others are rewritten to music.youtube.com.", Style::default().fg(rgb(pal.dim)))),
-            Line::from(Span::styled(format!("Configured YouTube format: {}", self.cfg.youtube_format), Style::default().fg(rgb(pal.dim)))),
-            Line::from(Span::styled(format!("Downloads: {}", self.cfg.download_dir), Style::default().fg(rgb(pal.dim)))),
-            Line::from(""),
-            self.message_line(pal),
+        frame.render_widget(
+            Paragraph::new(vec![
+                start,
+                Line::from(Span::styled(
+                    format!("Save to: {}", self.cfg.download_dir),
+                    dim_style(pal),
+                )),
+                Line::from(""),
+                self.message_line(pal),
+            ])
+            .block(self.block("Download")),
+            right[2],
+        );
+
+        let details = vec![
+            Line::from(Span::styled("Apple Music and YouTube Music use separate formats and downloaders.", dim_style(pal))),
+            Line::from(Span::styled(format!(
+                "Apple: {}",
+                apple_format_label(apple_codec)
+            ), Style::default().fg(rgb(pal.accent)))),
+            Line::from(Span::styled(format!(
+                "YouTube: {}",
+                YT_FORMATS[self.dl_format_idx]
+            ), Style::default().fg(rgb(pal.accent)))),
         ];
         frame.render_widget(
-            Paragraph::new(lines).block(self.block("Download")).wrap(Wrap { trim: true }),
-            cols[1],
+            Paragraph::new(details).block(self.block("Current selection")).wrap(Wrap { trim: true }),
+            right[3],
         );
     }
 
@@ -1446,8 +1674,13 @@ impl App {
             Span::raw("   "),
             tab_span(self.settings_tab == SettingTab::General, "General (g)"),
         ]);
+        let head = if self.onboarding {
+            format!("Bulker {} — first-run setup (Esc saves and opens the menu)", crate::VERSION)
+        } else {
+            "Bulker — Settings".to_string()
+        };
         frame.render_widget(
-            Paragraph::new(tabs).block(self.block("Bulker — Settings")),
+            Paragraph::new(tabs).block(self.block(&head)),
             chunks[0],
         );
 
@@ -1474,10 +1707,17 @@ impl App {
             lines.push(line);
         }
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "Saved to config.toml immediately. CLI flags still win per-run.",
-            dim_style(pal),
-        )));
+        if self.onboarding {
+            lines.push(Line::from(Span::styled(
+                "First-run setup: set options in the tabs (a / y / g). Your answers are saved when you press Esc or q, and later sessions skip this screen.",
+                Style::default().fg(rgb(pal.accent2)),
+            )));
+        } else {
+            lines.push(Line::from(Span::styled(
+                "Saved to config.toml immediately. CLI flags still win per-run.",
+                dim_style(pal),
+            )));
+        }
         lines.push(self.message_line(pal));
         let title = format!(
             "{} settings",
@@ -1628,7 +1868,7 @@ impl App {
             Line::from("         1 YouTube / 2 Apple · r refresh"),
             Line::from("         YouTube: browser cookies (yt-dlp) or cookies.txt"),
             Line::from("         Apple: wrapper-v2 Apple ID + password + 6-digit 2FA"),
-            Line::from("Download: Ctrl+S start · ←→ format (Tab to Format)"),
+            Line::from("Download: Tab to Apple/YouTube format · ←→ change · Enter/Ctrl+S start"),
             Line::from("Queue:   a add · d remove · c clear · r run"),
             Line::from("Wrapper: s start · x stop · l logs · a apple login"),
             Line::from("Providers: Enter run · 1/2 login · 3 2FA code · c folder check · r refresh"),
@@ -1711,28 +1951,24 @@ pub fn run(cfg: Config, path: PathBuf, initial: Initial) -> Result<(Config, i32)
 
 fn execute_external(app: &mut App, act: External) -> String {
     let code = match &act {
-        External::Download { urls, format } => {
-            let opts = DownloadOptions { format: Some(format.clone()), ..Default::default() };
+        External::Download { urls, format, apple_codec } => {
+            let opts = DownloadOptions {
+                format: Some(format.clone()),
+                apple_codec: Some(apple_codec.clone()),
+                ..Default::default()
+            };
             if engine::download_all(urls, &app.cfg, &opts) { 0 } else { 1 }
         }
         External::QueueRun => queue::run(&["run".to_string()], &app.cfg),
         External::Convert(p) => audio::run_convert(&[p.clone()]),
         External::Doctor => setup::run_doctor(&app.cfg, false),
-        External::Setup => {
-            let (mut fresh, p, _) = Config::load();
-            match setup::run_setup(&mut fresh, &p) {
-                Ok(()) => { app.cfg = fresh; 0 }
-                Err(e) => { eprintln!("setup failed: {e}"); 1 }
-            }
-        }
         External::WrapperStart => wrapper::run(&["start".to_string()], &app.cfg),
         External::WrapperRestart => wrapper::run(&["restart".to_string()], &app.cfg),
         External::WrapperStop => wrapper::run(&["stop".to_string()], &app.cfg),
         External::WrapperLogs => wrapper::run(&["logs".to_string()], &app.cfg),
     };
     match act {
-        External::Setup
-        | External::WrapperStart
+        External::WrapperStart
         | External::WrapperRestart
         | External::WrapperStop
         | External::WrapperLogs => app.refresh(),
