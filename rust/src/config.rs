@@ -53,6 +53,10 @@ pub struct Config {
     /// Push new downloads to the adb phone automatically after a download.
     #[serde(default)]
     pub auto_push: bool,
+    /// Allow re-downloads / duplicates: overwrite existing Apple/YouTube
+    /// files and allow duplicate URLs in the queue.
+    #[serde(default)]
+    pub allow_duplicates: bool,
     /// Route yt-dlp downloads through aria2c when it is installed.
     #[serde(default)]
     pub use_aria2c: bool,
@@ -158,6 +162,7 @@ impl Default for Config {
             adb_device: None,
             phone_music_dir: default_phone_dir(),
             auto_push: false,
+            allow_duplicates: false,
             use_aria2c: false,
             aria2c_connections: default_aria2c_connections(),
             rate_limit_kib: 0,

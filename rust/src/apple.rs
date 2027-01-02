@@ -30,6 +30,7 @@ pub struct Options {
     pub priority: Option<String>,
     pub to_flac: Option<bool>,
     pub dir: Option<String>,
+    pub allow_duplicates: Option<bool>,
 }
 
 pub fn is_alac(label: &str) -> bool {
@@ -96,6 +97,11 @@ pub fn download(urls: &[String], cfg: &Config, opts: &Options) -> Result<(), Str
         args.push("--song-codec".into());
         args.push(label.clone());
         println!("[Apple Music -> gamdl {label}]");
+    }
+    // gamdl skips files that already exist by default. --overwrite allows
+    // testing a different codec or re-downloading the same song.
+    if opts.allow_duplicates.unwrap_or(cfg.allow_duplicates) {
+        args.push("--overwrite".into());
     }
     if is_alac(&label) {
         args.push("--auth-mode".into());

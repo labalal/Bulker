@@ -11,6 +11,7 @@ pub struct Options {
     pub format: Option<String>,
     pub dir: Option<String>,
     pub aria2c: Option<bool>,
+    pub allow_duplicates: Option<bool>,
 }
 
 fn parse_query(qs: &str) -> Vec<(String, String)> {
@@ -167,6 +168,9 @@ pub fn download(urls: &[String], cfg: &Config, opts: &Options) -> Result<(), Str
         template.to_string_lossy().into_owned(),
     ];
     args.extend(network_args(cfg, active_aria2c));
+    if opts.allow_duplicates.unwrap_or(cfg.allow_duplicates) {
+        args.push("--force-overwrites".into());
+    }
     args.extend(auth_args(cfg));
     if matches!(fmt.as_str(), "flac" | "mp3" | "m4a") {
         args.push("--embed-thumbnail".into());

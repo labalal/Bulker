@@ -40,6 +40,7 @@ usage: bulker-rs [command]\n\n\
       --apple-priority alac-hires,alac-lossless,alac,aac\n\
       --to-flac                lossless transcode of new Apple .m4a files only\n\
       --aria2c | --no-aria2c   route through aria2c if installed\n\
+      --allow-duplicates      re-download / overwrite existing files\n\
       --dir DIR\n\
   queue add URL... | list | remove N... | clear\n\
   queue run [--attempts N] [--pause SECS] [download options]\n\

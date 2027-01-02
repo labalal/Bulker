@@ -108,6 +108,7 @@ bulker-rs music "https://music.apple.com/..." --apple-codec alac-hires
 bulker-rs music URL --apple-priority alac-hires,alac-lossless,alac,aac
 bulker-rs music URL --to-flac     # lossless transcode of new Apple .m4a only
 bulker-rs music URL --aria2c      # route through aria2c if installed
+bulker-rs music URL --allow-duplicates  # re-download / overwrite existing files
 
 bulker-rs queue add URL...        # persistent queue
 bulker-rs queue list
@@ -124,6 +125,7 @@ bulker-rs wrapper stop            # stops only; keeps Apple session volume
 bulker-rs push --dry-run          # optional adb push
 bulker-rs push --device SERIAL --dest /storage/emulated/0/Music
 # TUI Download screen: Phone (adb) card -> auto push, custom phone dir, p = push now
+# TUI Download screen: r toggles re-download / allow duplicates (off by default)
 
 bulker-rs config show
 bulker-rs config set browser firefox

@@ -140,6 +140,14 @@ If the network stops, `queue run` pauses for `queue_pause_secs` (default 30)
 and retries up to `queue_attempts` (default 3). Unfinished items stay in
 `queue.txt`; run `bulker-rs queue run` later to resume.
 
+By default the queue skips a URL that is already in the queue, and Apple/YouTube
+downloaders skip files that already exist. In the TUI Download screen, press `r`
+to turn on **Re-download / duplicates** (`allow_duplicates`; off by default).
+Then existing files are overwritten (gamdl `--overwrite`, yt-dlp
+`--force-overwrites`) and duplicate URLs can be queued. The Queue screen shows
+a song label for each pasted URL and confirms with "Pasted — resolving and
+showing song in queue". You can also pass `--allow-duplicates` to `music`.
+
 ## 5. Lossless conversion
 
 ```sh
@@ -219,6 +227,7 @@ bulker-rs config set KEY VALUE
 | `adb_device` | auto | Android serial for push |
 | `phone_music_dir` | `/storage/emulated/0/Music` | Custom music folder on the phone |
 | `auto_push` | false | Push new downloads to the phone after download (TUI Download screen) |
+| `allow_duplicates` | false | Re-download / overwrite existing files and allow duplicate queue URLs (TUI Download `r`) |
 | `phone_music_dir` | `/storage/emulated/0/Music` | phone target folder |
 
 `~` is expanded in `download_dir`, `wrapper_dir`, `youtube_cookies_file`,

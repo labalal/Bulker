@@ -11,6 +11,7 @@ pub struct DownloadOptions {
     pub to_flac: Option<bool>,
     pub dir: Option<String>,
     pub aria2c: Option<bool>,
+    pub allow_duplicates: Option<bool>,
 }
 
 pub fn is_apple_url(u: &str) -> bool {
@@ -63,6 +64,8 @@ pub fn parse_args(args: &[String]) -> Result<(DownloadOptions, Vec<String>), Str
             "--dir" => o.dir = Some(need(args, &mut i, "--dir")?),
             "--aria2c" => o.aria2c = Some(true),
             "--no-aria2c" => o.aria2c = Some(false),
+            "--allow-duplicates" | "--redownload" => o.allow_duplicates = Some(true),
+            "--no-allow-duplicates" => o.allow_duplicates = Some(false),
             "--" => {
                 urls.extend(args[i + 1..].iter().cloned());
                 break;
@@ -122,6 +125,7 @@ pub fn download_all(urls: &[String], cfg: &Config, opts: &DownloadOptions) -> bo
             priority: opts.apple_priority.clone(),
             to_flac: opts.to_flac,
             dir: opts.dir.clone(),
+            allow_duplicates: opts.allow_duplicates,
         };
         let started = Instant::now();
         let result = apple::download(&apple_urls, cfg, &aopts);
@@ -143,6 +147,7 @@ pub fn download_all(urls: &[String], cfg: &Config, opts: &DownloadOptions) -> bo
             format: opts.format.clone(),
             dir: opts.dir.clone(),
             aria2c: opts.aria2c,
+            allow_duplicates: opts.allow_duplicates,
         };
         let started = Instant::now();
         let result = youtube::download(&other_urls, cfg, &yopts);

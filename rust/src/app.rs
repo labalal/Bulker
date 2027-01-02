@@ -202,6 +202,11 @@ const GENERAL_SETTING_FIELDS: &[SettingField] = &[
         label: "Push to phone",
         kind: SettingKind::Bool,
     },
+    SettingField {
+        key: "allow_duplicates",
+        label: "Re-download",
+        kind: SettingKind::Bool,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1008,6 +1013,11 @@ impl App {
             KeyCode::Char('p') if self.download_focus != DlFocus::Urls => {
                 return Flow::External(External::PushPhone);
             }
+            KeyCode::Char('r') if self.download_focus != DlFocus::Urls => {
+                let next = !self.cfg.allow_duplicates;
+                self.apply_setting("allow_duplicates", if next { "true" } else { "false" });
+                return Flow::Continue;
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.download_focus = match (self.download_focus, key.code) {
                     (DlFocus::Urls, KeyCode::Tab) => DlFocus::Apple,
@@ -1148,12 +1158,29 @@ impl App {
                 }
                 KeyCode::Enter => {
                     let url = area_line(&self.queue_add_area);
-                    match queue::add_urls(&[url]) {
+                    let label = queue::label(&url);
+                    match queue::add_urls(std::slice::from_ref(&url), self.cfg.allow_duplicates) {
                         Ok((added, skipped)) => {
-                            self.set_msg(
-                                format!("Queue: {added} added, {skipped} skipped."),
-                                skipped > 0 && added == 0,
-                            );
+                            if added > 0 {
+                                self.set_msg(
+                                    format!(
+                                        "Pasted — resolving and showing song in queue: {label}"
+                                    ),
+                                    false,
+                                );
+                            } else if skipped > 0 && !self.cfg.allow_duplicates {
+                                self.set_msg(
+                                    format!(
+                                        "Already in queue: {label}. Press r on Download to allow re-download / duplicates."
+                                    ),
+                                    true,
+                                );
+                            } else {
+                                self.set_msg(
+                                    format!("Queue: {added} added, {skipped} skipped."),
+                                    true,
+                                );
+                            }
                             self.queue_add_area = make_area("", "https://… (Enter adds)");
                         }
                         Err(e) => self.set_msg(format!("Queue add failed: {e}"), true),
@@ -1276,6 +1303,7 @@ impl App {
             "adb_device" => opt(&self.cfg.adb_device),
             "phone_music_dir" => self.cfg.phone_music_dir.clone(),
             "auto_push" => self.cfg.auto_push.to_string(),
+            "allow_duplicates" => self.cfg.allow_duplicates.to_string(),
             _ => String::new(),
         }
     }
@@ -1470,7 +1498,7 @@ impl App {
         let footer = match self.screen {
             Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
             Screen::Login => "Tab/↑↓ field · ←→/Space choose · Enter confirm · 1/2 tabs · r refresh · ? help · Esc back",
-            Screen::Download => "Tab focus (URLs → Apple → YouTube → Phone → Start) · ←→ format/auto push · Enter edit phone dir · p push now · Ctrl+S start",
+            Screen::Download => "Tab focus (URLs → Apple → YouTube → Phone → Start) · ←→ format/auto push · r re-download/duplicates · Enter edit phone dir · p push now · Ctrl+S start",
             Screen::Queue => "j/k select · a add · d remove · c clear · r run · Esc back",
             Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
             Screen::Convert => "Enter convert · Esc back",
@@ -1961,7 +1989,7 @@ impl App {
                 Constraint::Length(4),
                 Constraint::Length(4),
                 Constraint::Length(4),
-                Constraint::Length(6),
+                Constraint::Length(8),
                 Constraint::Min(0),
             ])
             .split(cols[1]);
@@ -2110,6 +2138,26 @@ impl App {
                     ),
                     dim_style(pal),
                 )),
+                Line::from(Span::styled(
+                    format!(
+                        "Re-download / duplicates: {} (r) — {}",
+                        if self.cfg.allow_duplicates {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        if self.cfg.allow_duplicates {
+                            "overwrite existing files, queue allows duplicates"
+                        } else {
+                            "skip already downloaded files"
+                        }
+                    ),
+                    if self.cfg.allow_duplicates {
+                        Style::default().fg(rgb(pal.accent2))
+                    } else {
+                        dim_style(pal)
+                    },
+                )),
                 self.message_line(pal),
             ])
             .block(self.block("Download"))
@@ -2165,7 +2213,18 @@ impl App {
             self.queue_items
                 .iter()
                 .enumerate()
-                .map(|(i, u)| ListItem::new(format!("{}. {}", i + 1, u)))
+                .map(|(i, u)| {
+                    ListItem::new(vec![
+                        Line::from(Span::styled(
+                            format!("{}. {}", i + 1, queue::label(u)),
+                            Style::default().fg(rgb(pal.accent2)),
+                        )),
+                        Line::from(Span::styled(
+                            format!("   {u}"),
+                            Style::default().fg(rgb(pal.dim)),
+                        )),
+                    ])
+                })
                 .collect()
         };
         let list = List::new(items)
@@ -2198,11 +2257,11 @@ impl App {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
-                    "r runs the queue (TUI suspends while downloading).",
+                    "a add URL · Enter queues it and shows the song label. Duplicates are skipped unless Re-download (r on Download) is on.",
                     Style::default().fg(rgb(pal.dim)),
                 )),
                 Line::from(Span::styled(
-                    "Failed items stay queued; run again to resume.",
+                    "r runs the queue (TUI suspends while downloading). Failed items stay queued.",
                     Style::default().fg(rgb(pal.dim)),
                 )),
                 Line::from(""),
@@ -2538,8 +2597,8 @@ impl App {
             Line::from("         1 YouTube / 2 Apple · r refresh"),
             Line::from("         YouTube: browser cookies (yt-dlp) or cookies.txt"),
             Line::from("         Apple: wrapper-v2 Apple ID + password + 6-digit 2FA"),
-            Line::from("Download: Tab field · ←→ format/auto push · Enter edit dir · p push · Ctrl+S start"),
-            Line::from("Queue:   a add · d remove · c clear · r run"),
+            Line::from("Download: Tab field · ←→ format/auto push · r re-download · Enter edit dir · p push · Ctrl+S start"),
+            Line::from("Queue:   a add (shows song) · d remove · c clear · r run"),
             Line::from("Wrapper: s start · x stop · l logs · a apple login"),
             Line::from("Providers: Enter run · 1/2 login · 3 2FA code · c folder check · r refresh"),
             Line::from("Settings: j/k field · ←→ cycle/toggle · Enter edit · a/y/g tabs"),

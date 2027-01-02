@@ -501,6 +501,9 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
         "auto_push" => {
             cfg.auto_push = matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
+        "allow_duplicates" => {
+            cfg.allow_duplicates = matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
         "use_aria2c" => {
             cfg.use_aria2c = matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
@@ -546,10 +549,10 @@ pub fn set_config(cfg: &mut Config, key: &str, value: &str) -> Result<(), String
             return Err(
                 "unknown key (browser, youtube_format, youtube_cookies_file, ytdlp_plugin_dir, \
                  apple_codec, apple_priority, apple_to_flac, theme, wrapper_url, wrapper_dir, \
-                 download_dir, adb_device, phone_music_dir, auto_push, use_aria2c, \
-                 aria2c_connections, rate_limit_kib, sleep_requests, sleep_interval, retries, \
-                 retry_sleep, request_delay_ms, queue_attempts, queue_pause_secs, telemetry, \
-                 telemetry_max_bytes)"
+                 download_dir, adb_device, phone_music_dir, auto_push, allow_duplicates, \
+                 use_aria2c, aria2c_connections, rate_limit_kib, sleep_requests, sleep_interval, \
+                 retries, retry_sleep, request_delay_ms, queue_attempts, queue_pause_secs, \
+                 telemetry, telemetry_max_bytes)"
                     .into(),
             )
         }

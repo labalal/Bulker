@@ -84,14 +84,80 @@ pub fn items() -> Vec<String> {
     Queue::load(&config::queue_path()).items
 }
 
+/// Friendly song label for the queue screen (offline, from the URL).
+pub fn label(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url).trim_end_matches('/');
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_lowercase();
+    let titleize = |s: &str| {
+        let words: Vec<String> = s
+            .trim_matches('-')
+            .split(['-', '_'])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut c = w.chars();
+                match c.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect();
+        words.join(" ")
+    };
+    if host.contains("music.apple.com") || host.contains("itunes.apple.com") {
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        // Apple paths end with a numeric ID; the slug before it is the title.
+        for i in 1..segs.len() {
+            if segs[i].parse::<u64>().is_ok() {
+                let label = titleize(segs[i - 1]);
+                if !label.is_empty() {
+                    return label;
+                }
+            }
+        }
+        // Song URLs can include /song/<slug>/<id>; use the last slug before ID.
+        for seg in segs.iter().rev() {
+            if !matches!(
+                *seg,
+                "album" | "song" | "playlist" | "artist" | "us" | "in" | "gb"
+            ) && seg.parse::<u64>().is_err()
+            {
+                let label = titleize(seg);
+                if !label.is_empty() {
+                    return label;
+                }
+            }
+        }
+    }
+    if host.contains("youtube.com") || host.contains("youtu.be") {
+        if let Some((_, v)) = url.split_once("v=") {
+            let id = v.split(&['&', '#'][..]).next().unwrap_or(v);
+            return format!("YouTube video {id}");
+        }
+        if let Some((_, list)) = url.split_once("list=") {
+            let id = list.split(&['&', '#'][..]).next().unwrap_or(list);
+            return format!("YouTube playlist {id}");
+        }
+        if host.contains("youtu.be") {
+            let id = path.split('/').next().unwrap_or(path);
+            return format!("YouTube video {id}");
+        }
+    }
+    if !host.is_empty() {
+        return host.to_string();
+    }
+    url.to_string()
+}
+
 /// Add URLs without printing (TUI); returns (added, skipped).
-pub fn add_urls(urls: &[String]) -> Result<(usize, usize), String> {
+/// Duplicate URLs are allowed only when `allow_duplicates` is true.
+pub fn add_urls(urls: &[String], allow_duplicates: bool) -> Result<(usize, usize), String> {
     let path = config::queue_path();
     let mut queue = Queue::load(&path);
     let (mut added, mut skipped) = (0, 0);
     for raw in urls {
         let u = raw.trim().to_string();
-        if u.is_empty() || !util::valid_url(&u) || queue.items.contains(&u) {
+        if u.is_empty() || !util::valid_url(&u) || (!allow_duplicates && queue.items.contains(&u)) {
             skipped += 1;
             continue;
         }
@@ -136,7 +202,7 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                     skipped += 1;
                     continue;
                 }
-                if queue.items.contains(&u) {
+                if !cfg.allow_duplicates && queue.items.contains(&u) {
                     skipped += 1;
                     continue;
                 }
