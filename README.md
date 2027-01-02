@@ -66,7 +66,7 @@ nix develop                  # dev shell with Rust, yt-dlp, ffmpeg, aria2
 
 ### Arch Linux (AUR)
 
-`packaging/aur/PKGBUILD` builds version 1.3.0-alpha from the tagged source archive.
+`packaging/aur/PKGBUILD` builds version 1.3.0-beta.1 from the tagged source archive.
 See [docs/RELEASING.md](docs/RELEASING.md) for publishing steps.
 
 ### macOS (Homebrew tap)

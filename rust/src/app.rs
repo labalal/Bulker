@@ -1,0 +1,1569 @@
+//! Ratatui TUI application (rewrite of the line menu in `main.rs`).
+//!
+//! Dependency combo follows cloudflare-speed-cli 1.1.1: ratatui 0.30 +
+//! crossterm 0.29 + ratatui-textarea 0.9.5 (textarea 0.9 needs the ratatui
+//! 0.30 split crates, so caligula's ratatui 0.26.3 and the ancient `tui`
+//! 0.19 are not used; `is-terminal` is std `IsTerminal` now).
+//!
+//! Screens: menu, login (YouTube cookies / Apple wrapper-v2, reusing
+//! `login::LoginState` + the wrapper JSON auth), download, queue, wrapper,
+//! convert, and a `?` help overlay. Long-running print-based backends
+//! (yt-dlp/gamdl via `engine`, doctor, setup, docker logs) run with the TUI
+//! suspended — terminal restored, existing code prints as before, then the
+//! TUI resumes. Non-TTY / `NO_COLOR` / `BULKER_TUI=0` falls back to the
+//! line menu and the line login screen in `login.rs`.
+
+use crate::config::{Config, BROWSERS};
+use crate::engine::{self, DownloadOptions};
+use crate::login::{self, LoginState, Tab, AP_ACTION, AP_CODE, AP_FIELDS, AP_ID, AP_PASSWORD,
+                   YT_ACTION, YT_BROWSER, YT_FIELDS, YT_FILE, YT_PROFILE, YT_SOURCE};
+use crate::tui::{self, Palette};
+use crate::{audio, queue, setup, util, wrapper, youtube};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    Frame,
+};
+use ratatui_textarea::{CursorMove, TextArea};
+use std::io::IsTerminal;
+use std::path::PathBuf;
+
+const GREEN: (u8, u8, u8) = (72, 199, 142);
+const RED: (u8, u8, u8) = (255, 90, 90);
+const YT_FORMATS: &[&str] = youtube::FORMATS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Initial {
+    Menu,
+    Login(Tab),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Menu,
+    Login,
+    Download,
+    Queue,
+    Wrapper,
+    Convert,
+    Settings,
+}
+
+// Settings screen: ported from `feature/provider-settings-tabs`
+// (settings.rs — Apple/YouTube/General tabs), mapped to dev's TOML config
+// keys via `setup::set_config` instead of the old branch's `.env` keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingTab {
+    Apple,
+    YouTube,
+    General,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingKind {
+    Choice,
+    Bool,
+    Text,
+}
+
+struct SettingField {
+    key: &'static str,
+    label: &'static str,
+    kind: SettingKind,
+}
+
+const APPLE_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "apple_codec", label: "Default codec", kind: SettingKind::Choice },
+    SettingField { key: "apple_priority", label: "Codec priority", kind: SettingKind::Text },
+    SettingField { key: "apple_to_flac", label: "ALAC to FLAC", kind: SettingKind::Bool },
+    SettingField { key: "wrapper_url", label: "wrapper-v2 URL", kind: SettingKind::Text },
+    SettingField { key: "wrapper_dir", label: "wrapper-v2 dir", kind: SettingKind::Text },
+];
+const YOUTUBE_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "browser", label: "Browser cookies", kind: SettingKind::Choice },
+    SettingField { key: "youtube_format", label: "Audio format", kind: SettingKind::Choice },
+    SettingField { key: "youtube_cookies_file", label: "cookies.txt", kind: SettingKind::Text },
+    SettingField { key: "ytdlp_plugin_dir", label: "yt-dlp plugins", kind: SettingKind::Text },
+];
+const GENERAL_SETTING_FIELDS: &[SettingField] = &[
+    SettingField { key: "download_dir", label: "Download dir", kind: SettingKind::Text },
+    SettingField { key: "theme", label: "Theme", kind: SettingKind::Choice },
+    SettingField { key: "use_aria2c", label: "Use aria2c", kind: SettingKind::Bool },
+    SettingField { key: "aria2c_connections", label: "aria2c conns", kind: SettingKind::Text },
+    SettingField { key: "adb_device", label: "adb device", kind: SettingKind::Text },
+    SettingField { key: "phone_music_dir", label: "Phone music dir", kind: SettingKind::Text },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DlFocus {
+    Urls,
+    Format,
+    Start,
+}
+
+#[derive(Debug)]
+enum External {
+    Download { urls: Vec<String>, format: String },
+    QueueRun,
+    Convert(String),
+    Doctor,
+    Setup,
+    WrapperStart,
+    WrapperStop,
+    WrapperLogs,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Blocking {
+    YtVerify,
+    AppleAuth,
+}
+
+#[derive(Debug)]
+enum Flow {
+    Continue,
+    Quit,
+    External(External),
+}
+
+const MENU: &[(&str, &str)] = &[
+    ("Download music", "best source quality (yt-dlp / gamdl)"),
+    ("Queue", "resume after network loss"),
+    ("Convert", "lossless ALAC/M4A to FLAC"),
+    ("Wrapper-v2", "Apple ALAC / Hi-Res Lossless"),
+    ("Login", "YouTube cookies / Apple Music"),
+    ("Settings", "provider & general config (config.toml)"),
+    ("Doctor", "check tools and auth"),
+    ("Setup", "guided setup"),
+    ("Theme", "cycle terminal palette"),
+    ("Quit", "leave Bulker"),
+];
+
+pub struct App {
+    cfg: Config,
+    path: PathBuf,
+    screen: Screen,
+    menu_idx: usize,
+    // Login
+    login: LoginState,
+    status: login::Status,
+    yt_profile_area: TextArea<'static>,
+    yt_file_area: TextArea<'static>,
+    apple_id_area: TextArea<'static>,
+    apple_pw_area: TextArea<'static>,
+    apple_code_area: TextArea<'static>,
+    // Download
+    download_area: TextArea<'static>,
+    download_focus: DlFocus,
+    dl_format_idx: usize,
+    // Queue
+    queue_items: Vec<String>,
+    queue_idx: usize,
+    queue_add_area: TextArea<'static>,
+    queue_add_focus: bool,
+    // Convert
+    convert_area: TextArea<'static>,
+    // Settings
+    settings_tab: SettingTab,
+    settings_idx: usize,
+    settings_edit_area: Option<TextArea<'static>>,
+    help: bool,
+    pending: Option<Blocking>,
+    message: String,
+    message_err: bool,
+}
+
+fn make_area(content: &str, placeholder: &str) -> TextArea<'static> {
+    let mut area = TextArea::new(vec![content.to_string()]);
+    area.set_placeholder_text(placeholder);
+    area.set_cursor_line_style(Style::default());
+    area.move_cursor(CursorMove::End);
+    area
+}
+
+fn area_line(area: &TextArea) -> String {
+    area.lines().first().cloned().unwrap_or_default()
+}
+
+impl App {
+    pub fn new(cfg: Config, path: PathBuf, initial: Initial) -> Self {
+        let tab = match initial {
+            Initial::Menu => Tab::Youtube,
+            Initial::Login(t) => t,
+        };
+        let state = LoginState::new(&cfg, tab);
+        let status = login::refresh_status(&cfg);
+        let mut app = Self {
+            screen: match initial {
+                Initial::Menu => Screen::Menu,
+                Initial::Login(_) => Screen::Login,
+            },
+            menu_idx: 0,
+            yt_profile_area: make_area(&state.yt_profile, "(default profile)"),
+            yt_file_area: make_area(
+                &state.yt_file,
+                "~/cookies.txt",
+            ),
+            apple_id_area: make_area("", "you@icloud.com"),
+            apple_pw_area: make_area("", "Apple ID password"),
+            apple_code_area: make_area("", "6-digit code"),
+            download_area: {
+                let mut a = TextArea::default();
+                a.set_placeholder_text("Paste URL(s), one per line");
+                a.set_cursor_line_style(Style::default());
+                a
+            },
+            download_focus: DlFocus::Urls,
+            dl_format_idx: YT_FORMATS
+                .iter()
+                .position(|f| *f == cfg.youtube_format)
+                .unwrap_or(0),
+            queue_items: Vec::new(),
+            queue_idx: 0,
+            queue_add_focus: false,
+            queue_add_area: make_area("", "https://… (Enter adds)"),
+            convert_area: make_area("", "~/MusicDownloads/apple/song.m4a"),
+            settings_tab: SettingTab::Apple,
+            settings_idx: 0,
+            settings_edit_area: None,
+            help: false,
+            pending: None,
+            message: String::new(),
+            message_err: false,
+            login: state,
+            status,
+            cfg,
+            path,
+        };
+        if app.login.tab == Tab::Apple {
+            app.sync_pending_challenge();
+        }
+        app
+    }
+
+    fn palette(&self) -> Palette {
+        tui::palette(tui::theme_from_config(
+            &self.cfg.theme,
+            self.cfg.add_apple_codec(),
+        ))
+    }
+
+    fn set_msg(&mut self, msg: impl Into<String>, err: bool) {
+        self.message = msg.into();
+        self.message_err = err;
+    }
+
+    fn refresh(&mut self) {
+        self.status = login::refresh_status(&self.cfg);
+    }
+
+    fn sync_pending_challenge(&mut self) {
+        if self.login.challenge_id.is_none() && self.status.apple_pending {
+            if let Some(id) = wrapper::pending_challenge_id(&self.status.wrapper_url) {
+                self.login.challenge_id = Some(id);
+                self.login.apple_field = AP_CODE;
+            }
+        }
+    }
+
+    fn goto_menu(&mut self) {
+        self.screen = Screen::Menu;
+        self.refresh();
+    }
+
+    // ------------------------------------------------------------- keys
+
+    fn handle_key(&mut self, key: KeyEvent) -> Flow {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Flow::Quit;
+        }
+        if self.help {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')) {
+                self.help = false;
+            }
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Char('?') && !self.typing() {
+            self.help = true;
+            return Flow::Continue;
+        }
+        match self.screen {
+            Screen::Menu => self.on_menu_key(key),
+            Screen::Login => self.on_login_key(key),
+            Screen::Download => self.on_download_key(key),
+            Screen::Queue => self.on_queue_key(key),
+            Screen::Wrapper => self.on_wrapper_key(key),
+            Screen::Convert => self.on_convert_key(key),
+            Screen::Settings => self.on_settings_key(key),
+        }
+    }
+
+    /// True when printable keys go into a text field (so `?`/nav differ).
+    fn typing(&self) -> bool {
+        match self.screen {
+            Screen::Login => matches!(self.login_kind(), Kind::Text | Kind::Secret),
+            Screen::Download => self.download_focus == DlFocus::Urls,
+            Screen::Queue => self.queue_add_focus,
+            Screen::Convert => true,
+            Screen::Settings => self.settings_edit_area.is_some(),
+            _ => false,
+        }
+    }
+
+    fn on_menu_key(&mut self, key: KeyEvent) -> Flow {
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.menu_idx = (self.menu_idx + 1) % MENU.len()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.menu_idx = (self.menu_idx + MENU.len() - 1) % MENU.len()
+            }
+            KeyCode::Char('q') => return Flow::Quit,
+            KeyCode::Enter => {
+                return match self.menu_idx {
+                    0 => { self.screen = Screen::Download; Flow::Continue }
+                    1 => {
+                        self.queue_items = queue::items();
+                        self.queue_idx = 0;
+                        self.queue_add_focus = false;
+                        self.screen = Screen::Queue;
+                        Flow::Continue
+                    }
+                    2 => { self.screen = Screen::Convert; Flow::Continue }
+                    3 => { self.refresh(); self.screen = Screen::Wrapper; Flow::Continue }
+                    4 => {
+                        self.refresh();
+                        self.sync_pending_challenge();
+                        self.screen = Screen::Login;
+                        Flow::Continue
+                    }
+                    5 => { self.screen = Screen::Settings; Flow::Continue }
+                    6 => Flow::External(External::Doctor),
+                    7 => Flow::External(External::Setup),
+                    8 => { self.cycle_theme(); Flow::Continue }
+                    _ => Flow::Quit,
+                }
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    fn cycle_theme(&mut self) {
+        let next = match self.cfg.theme.as_str() {
+            "apple" => "youtube",
+            "youtube" => "auto",
+            _ => "apple",
+        };
+        self.cfg.theme = next.to_string();
+        match self.cfg.save(&self.path) {
+            Ok(()) => self.set_msg(format!("Theme set to {next}."), false),
+            Err(e) => self.set_msg(format!("Could not save theme: {e}"), true),
+        }
+    }
+
+    // ---- login ----
+
+    fn login_kind(&self) -> Kind {
+        match self.login.tab {
+            Tab::Youtube => match self.login.yt_field {
+                YT_SOURCE | YT_BROWSER => Kind::Choice,
+                YT_ACTION => Kind::Action,
+                _ => Kind::Text,
+            },
+            Tab::Apple => match self.login.apple_field {
+                AP_PASSWORD => Kind::Secret,
+                AP_ACTION => Kind::Action,
+                _ => Kind::Text,
+            },
+        }
+    }
+
+    fn login_enabled(&self, field: usize) -> bool {
+        match self.login.tab {
+            Tab::Youtube => match field {
+                YT_BROWSER | YT_PROFILE => !self.login.yt_source_file,
+                YT_FILE => self.login.yt_source_file,
+                _ => true,
+            },
+            Tab::Apple => field != AP_CODE || self.login.challenge_id.is_some(),
+        }
+    }
+
+    fn login_move(&mut self, dir: i32) {
+        match self.login.tab {
+            Tab::Youtube => {
+                let mut f = self.login.yt_field;
+                for _ in 0..YT_FIELDS {
+                    f = (f as i32 + dir).rem_euclid(YT_FIELDS as i32) as usize;
+                    if self.login_enabled(f) { break; }
+                }
+                self.login.yt_field = f;
+            }
+            Tab::Apple => {
+                let mut f = self.login.apple_field;
+                for _ in 0..AP_FIELDS {
+                    f = (f as i32 + dir).rem_euclid(AP_FIELDS as i32) as usize;
+                    if self.login_enabled(f) { break; }
+                }
+                self.login.apple_field = f;
+            }
+        }
+    }
+
+    fn login_cycle(&mut self, dir: i32) {
+        match self.login.tab {
+            Tab::Youtube if !self.login.yt_source_file && self.login.yt_field == YT_BROWSER => {
+                let n = BROWSERS.len() as i32;
+                self.login.yt_browser_idx =
+                    (self.login.yt_browser_idx as i32 + dir).rem_euclid(n) as usize;
+            }
+            Tab::Youtube if self.login.yt_field == YT_SOURCE => {
+                self.login.yt_source_file = !self.login.yt_source_file;
+            }
+            _ => {}
+        }
+    }
+
+    fn login_sync_from_areas(&mut self) {
+        self.login.yt_profile = area_line(&self.yt_profile_area);
+        self.login.yt_file = area_line(&self.yt_file_area);
+        self.login.apple_id = area_line(&self.apple_id_area);
+        self.login.apple_password = area_line(&self.apple_pw_area);
+        self.login.apple_code =
+            area_line(&self.apple_code_area).chars().filter(|c| c.is_ascii_digit()).collect();
+    }
+
+    fn on_login_key(&mut self, key: KeyEvent) -> Flow {
+        let kind = self.login_kind();
+        // Focus movement works everywhere (single-line fields).
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => { self.login_move(1); return Flow::Continue; }
+            KeyCode::BackTab | KeyCode::Up => { self.login_move(-1); return Flow::Continue; }
+            KeyCode::Esc => { self.goto_menu(); return Flow::Continue; }
+            _ => {}
+        }
+        if kind != Kind::Text && kind != Kind::Secret {
+            match key.code {
+                KeyCode::Char('j') => { self.login_move(1); return Flow::Continue; }
+                KeyCode::Char('k') => { self.login_move(-1); return Flow::Continue; }
+                KeyCode::Char('q') => { self.goto_menu(); return Flow::Continue; }
+                KeyCode::Char('1') => { self.login.tab = Tab::Youtube; return Flow::Continue; }
+                KeyCode::Char('2') => { self.login.tab = Tab::Apple; self.sync_pending_challenge(); return Flow::Continue; }
+                KeyCode::Char('h') if kind == Kind::Choice => { self.login_cycle(-1); return Flow::Continue; }
+                KeyCode::Char('l') if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                KeyCode::Char('r') => { self.refresh(); return Flow::Continue; }
+                KeyCode::Left if kind == Kind::Choice => { self.login_cycle(-1); return Flow::Continue; }
+                KeyCode::Right if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                KeyCode::Char(' ') if kind == Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                _ => {}
+            }
+            if key.code != KeyCode::Enter {
+                return Flow::Continue;
+            }
+        }
+        // Enter: edit-fields advance, choices cycle, action executes.
+        if key.code == KeyCode::Enter {
+            match kind {
+                Kind::Text | Kind::Secret => { self.login_move(1); return Flow::Continue; }
+                Kind::Choice => { self.login_cycle(1); return Flow::Continue; }
+                Kind::Action => {
+                    self.login_sync_from_areas();
+                    match self.login.tab {
+                        Tab::Youtube => {
+                            self.set_msg("Verifying with yt-dlp …", false);
+                            self.pending = Some(Blocking::YtVerify);
+                        }
+                        Tab::Apple => {
+                            self.set_msg("Signing in through wrapper-v2 …", false);
+                            self.pending = Some(Blocking::AppleAuth);
+                        }
+                    }
+                    return Flow::Continue;
+                }
+            }
+        }
+        // Text editing into the focused textarea.
+        let area = match self.login.tab {
+            Tab::Youtube if self.login.yt_field == YT_PROFILE => Some(&mut self.yt_profile_area),
+            Tab::Youtube if self.login.yt_field == YT_FILE => Some(&mut self.yt_file_area),
+            Tab::Apple if self.login.apple_field == AP_ID => Some(&mut self.apple_id_area),
+            Tab::Apple if self.login.apple_field == AP_PASSWORD => Some(&mut self.apple_pw_area),
+            Tab::Apple if self.login.apple_field == AP_CODE => Some(&mut self.apple_code_area),
+            _ => None,
+        };
+        if let Some(area) = area {
+            area.input(key);
+            self.login_sync_from_areas();
+        }
+        Flow::Continue
+    }
+
+    fn execute_blocking(&mut self, action: Blocking) {
+        match action {
+            Blocking::YtVerify => {
+                self.login.apply_youtube(&mut self.cfg);
+                match self.cfg.save(&self.path) {
+                    Err(e) => self.set_msg(format!("Save failed: {e}"), true),
+                    Ok(()) => match youtube::test_auth(&self.cfg) {
+                        Ok(title) => self.set_msg(
+                            format!("[PASS] Saved & verified — yt-dlp sees: {title}"), false),
+                        Err(e) => self.set_msg(format!(
+                            "Saved, but verify failed: {e} — check the browser is signed in to music.youtube.com."), true),
+                    },
+                }
+            }
+            Blocking::AppleAuth => {
+                let url = wrapper::endpoint_url(&self.cfg);
+                if let Some(challenge) = self.login.challenge_id.clone() {
+                    let code = self.login.apple_code.trim().to_string();
+                    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                        self.set_msg("Enter exactly 6 digits for the 2FA code.", true);
+                        return;
+                    }
+                    let outcome = wrapper::submit_challenge_code(&url, &challenge, &code);
+                    self.login.apply_challenge_outcome(outcome);
+                } else {
+                    if self.login.apple_id.trim().is_empty() || self.login.apple_password.is_empty() {
+                        self.set_msg("Enter your Apple ID email and password first.", true);
+                        return;
+                    }
+                    let outcome = wrapper::login_with_credentials(
+                        &url,
+                        self.login.apple_id.trim(),
+                        &self.login.apple_password,
+                    );
+                    self.login.apply_login_outcome(outcome);
+                    // Password field must not retain the secret after a try.
+                    self.apple_pw_area = make_area("", "Apple ID password");
+                }
+                self.set_msg(self.login.message.clone(), self.login.message_err);
+                self.refresh();
+                self.sync_pending_challenge();
+            }
+        }
+    }
+
+    // ---- download ----
+
+    fn on_download_key(&mut self, key: KeyEvent) -> Flow {
+        let start = key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.code == KeyCode::Char('s');
+        match key.code {
+            KeyCode::Esc => { self.goto_menu(); return Flow::Continue; }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.download_focus = match (self.download_focus, key.code) {
+                    (DlFocus::Urls, KeyCode::Tab) => DlFocus::Format,
+                    (DlFocus::Format, KeyCode::Tab) => DlFocus::Start,
+                    (DlFocus::Start, KeyCode::Tab) => DlFocus::Urls,
+                    (DlFocus::Urls, _) => DlFocus::Start,
+                    (DlFocus::Format, _) => DlFocus::Urls,
+                    (DlFocus::Start, _) => DlFocus::Format,
+                };
+                return Flow::Continue;
+            }
+            _ => {}
+        }
+        if start || (self.download_focus == DlFocus::Start && key.code == KeyCode::Enter) {
+            let urls: Vec<String> = self.download_area.lines().iter()
+                .map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            if urls.is_empty() {
+                self.set_msg("Paste at least one URL first.", true);
+                return Flow::Continue;
+            }
+            return Flow::External(External::Download {
+                urls,
+                format: YT_FORMATS[self.dl_format_idx].to_string(),
+            });
+        }
+        match self.download_focus {
+            DlFocus::Urls => { self.download_area.input(key); }
+            DlFocus::Format => match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    let n = YT_FORMATS.len() as i32;
+                    self.dl_format_idx = (self.dl_format_idx as i32 - 1).rem_euclid(n) as usize;
+                }
+                KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                    self.dl_format_idx = (self.dl_format_idx + 1) % YT_FORMATS.len();
+                }
+                _ => {}
+            },
+            DlFocus::Start => {}
+        }
+        Flow::Continue
+    }
+
+    // ---- queue ----
+
+    fn reload_queue(&mut self) {
+        self.queue_items = queue::items();
+        if self.queue_idx >= self.queue_items.len() && !self.queue_items.is_empty() {
+            self.queue_idx = self.queue_items.len() - 1;
+        }
+    }
+
+    fn on_queue_key(&mut self, key: KeyEvent) -> Flow {
+        if self.queue_add_focus {
+            match key.code {
+                KeyCode::Esc => { self.queue_add_focus = false; return Flow::Continue; }
+                KeyCode::Enter => {
+                    let url = area_line(&self.queue_add_area);
+                    match queue::add_urls(&[url]) {
+                        Ok((added, skipped)) => {
+                            self.set_msg(format!("Queue: {added} added, {skipped} skipped."), skipped > 0 && added == 0);
+                            self.queue_add_area = make_area("", "https://… (Enter adds)");
+                        }
+                        Err(e) => self.set_msg(format!("Queue add failed: {e}"), true),
+                    }
+                    self.reload_queue();
+                    self.queue_add_focus = false;
+                    return Flow::Continue;
+                }
+                _ => { self.queue_add_area.input(key); return Flow::Continue; }
+            }
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                if !self.queue_items.is_empty() {
+                    self.queue_idx = (self.queue_idx + 1) % self.queue_items.len();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if !self.queue_items.is_empty() {
+                    self.queue_idx = (self.queue_idx + self.queue_items.len() - 1) % self.queue_items.len();
+                }
+            }
+            KeyCode::Char('a') => self.queue_add_focus = true,
+            KeyCode::Char('d') => match queue::remove_at(self.queue_idx) {
+                Ok(true) => { self.set_msg("Removed selected queue item.", false); self.reload_queue(); }
+                Ok(false) => self.set_msg("Queue is empty / nothing selected.", true),
+                Err(e) => self.set_msg(format!("Remove failed: {e}"), true),
+            },
+            KeyCode::Char('c') => match queue::clear_all() {
+                Ok(()) => { self.set_msg("Queue cleared.", false); self.reload_queue(); }
+                Err(e) => self.set_msg(format!("Clear failed: {e}"), true),
+            },
+            KeyCode::Char('r') => return Flow::External(External::QueueRun),
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    // ---- wrapper / convert ----
+
+    fn on_wrapper_key(&mut self, key: KeyEvent) -> Flow {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Char('s') => return Flow::External(External::WrapperStart),
+            KeyCode::Char('x') => return Flow::External(External::WrapperStop),
+            KeyCode::Char('l') => return Flow::External(External::WrapperLogs),
+            KeyCode::Char('r') => { self.refresh(); self.set_msg("Wrapper status refreshed.", false); }
+            KeyCode::Char('a') => {
+                self.login.tab = Tab::Apple;
+                self.sync_pending_challenge();
+                self.screen = Screen::Login;
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    fn on_convert_key(&mut self, key: KeyEvent) -> Flow {
+        match key.code {
+            KeyCode::Esc => { self.goto_menu(); Flow::Continue }
+            KeyCode::Enter => {
+                let p = area_line(&self.convert_area).trim().to_string();
+                if p.is_empty() {
+                    self.set_msg("Enter a file or folder path first.", true);
+                    Flow::Continue
+                } else {
+                    Flow::External(External::Convert(p))
+                }
+            }
+            _ => { self.convert_area.input(key); Flow::Continue }
+        }
+    }
+
+    // ---- settings (ported from feature/provider-settings-tabs) ----
+
+    fn setting_fields(tab: SettingTab) -> &'static [SettingField] {
+        match tab {
+            SettingTab::Apple => APPLE_SETTING_FIELDS,
+            SettingTab::YouTube => YOUTUBE_SETTING_FIELDS,
+            SettingTab::General => GENERAL_SETTING_FIELDS,
+        }
+    }
+
+    fn setting_value(&self, key: &str) -> String {
+        let opt = |o: &Option<String>| o.clone().unwrap_or_default();
+        match key {
+            "browser" => self.cfg.browser.clone(),
+            "youtube_format" => self.cfg.youtube_format.clone(),
+            "youtube_cookies_file" => opt(&self.cfg.youtube_cookies_file),
+            "ytdlp_plugin_dir" => opt(&self.cfg.ytdlp_plugin_dir),
+            "apple_codec" => self.cfg.apple_codec.clone(),
+            "apple_priority" => opt(&self.cfg.apple_priority),
+            "apple_to_flac" => self.cfg.apple_to_flac.to_string(),
+            "wrapper_url" => self.cfg.wrapper_url.clone(),
+            "wrapper_dir" => opt(&self.cfg.wrapper_dir),
+            "download_dir" => self.cfg.download_dir.clone(),
+            "theme" => self.cfg.theme.clone(),
+            "use_aria2c" => self.cfg.use_aria2c.to_string(),
+            "aria2c_connections" => self.cfg.aria2c_connections.to_string(),
+            "adb_device" => opt(&self.cfg.adb_device),
+            "phone_music_dir" => self.cfg.phone_music_dir.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn setting_choices(key: &str) -> Vec<String> {
+        match key {
+            "browser" => {
+                let mut v = vec![String::new()];
+                v.extend(BROWSERS.iter().map(|b| b.to_string()));
+                v
+            }
+            "apple_codec" => crate::apple::CODECS.iter().map(|s| s.to_string()).collect(),
+            "youtube_format" => YT_FORMATS.iter().map(|s| s.to_string()).collect(),
+            "theme" => ["auto", "apple", "youtube"].iter().map(|s| s.to_string()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &str) {
+        match setup::set_config(&mut self.cfg, key, value) {
+            Ok(()) => match self.cfg.save(&self.path) {
+                Ok(()) => self.set_msg(
+                    format!("Saved {key} = {}", if value.is_empty() { "(unset)" } else { value }),
+                    false,
+                ),
+                Err(e) => self.set_msg(format!("Could not save config: {e}"), true),
+            },
+            Err(e) => self.set_msg(format!("{key}: {e}"), true),
+        }
+    }
+
+    fn setting_cycle(&mut self, dir: i32) {
+        let fields = Self::setting_fields(self.settings_tab);
+        let Some(field) = fields.get(self.settings_idx) else { return };
+        let (key, kind) = (field.key, field.kind);
+        match kind {
+            SettingKind::Bool => {
+                let cur = self.setting_value(key) == "true";
+                self.apply_setting(key, if cur { "false" } else { "true" });
+            }
+            SettingKind::Choice => {
+                let opts = Self::setting_choices(key);
+                if opts.is_empty() {
+                    return;
+                }
+                let cur = self.setting_value(key);
+                let idx = opts.iter().position(|o| o == &cur).unwrap_or(0) as i32;
+                let next = (idx + dir).rem_euclid(opts.len() as i32) as usize;
+                self.apply_setting(key, &opts[next].clone());
+            }
+            SettingKind::Text => {}
+        }
+    }
+
+    fn on_settings_key(&mut self, key: KeyEvent) -> Flow {
+        if self.settings_edit_area.is_some() {
+            match key.code {
+                KeyCode::Esc => self.settings_edit_area = None,
+                KeyCode::Enter => {
+                    let area = self.settings_edit_area.take().expect("editing");
+                    let value = area_line(&area);
+                    let fields = Self::setting_fields(self.settings_tab);
+                    if let Some(f) = fields.get(self.settings_idx) {
+                        self.apply_setting(f.key, value.trim());
+                    }
+                }
+                _ => {
+                    if let Some(area) = self.settings_edit_area.as_mut() {
+                        area.input(key);
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
+        let fields = Self::setting_fields(self.settings_tab);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Tab | KeyCode::Char('>') => {
+                self.settings_tab = match self.settings_tab {
+                    SettingTab::Apple => SettingTab::YouTube,
+                    SettingTab::YouTube => SettingTab::General,
+                    SettingTab::General => SettingTab::Apple,
+                };
+                self.settings_idx = 0;
+            }
+            KeyCode::Char('a') => { self.settings_tab = SettingTab::Apple; self.settings_idx = 0; }
+            KeyCode::Char('y') => { self.settings_tab = SettingTab::YouTube; self.settings_idx = 0; }
+            KeyCode::Char('g') => { self.settings_tab = SettingTab::General; self.settings_idx = 0; }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.settings_idx = (self.settings_idx + 1) % fields.len();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.settings_idx = (self.settings_idx + fields.len() - 1) % fields.len();
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.setting_cycle(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => self.setting_cycle(1),
+            KeyCode::Enter => {
+                match fields.get(self.settings_idx).map(|f| f.kind) {
+                    Some(SettingKind::Text) => {
+                        let f = &fields[self.settings_idx];
+                        let cur = self.setting_value(f.key);
+                        self.settings_edit_area =
+                            Some(make_area(&cur, "value (empty clears optional settings)"));
+                    }
+                    Some(_) => self.setting_cycle(1),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    // ------------------------------------------------------------- render
+
+    fn block(&self, title: &str) -> Block<'static> {
+        let pal = self.palette();
+        Block::default()
+            .borders(Borders::ALL)
+            .title(title.to_string())
+            .border_style(Style::default().fg(rgb(pal.accent2)))
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let pal = self.palette();
+        let area = frame.area();
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(area);
+        match self.screen {
+            Screen::Menu => self.draw_menu(frame, chunks[0], &pal),
+            Screen::Login => self.draw_login(frame, chunks[0], &pal),
+            Screen::Download => self.draw_download(frame, chunks[0], &pal),
+            Screen::Queue => self.draw_queue(frame, chunks[0], &pal),
+            Screen::Wrapper => self.draw_wrapper(frame, chunks[0], &pal),
+            Screen::Convert => self.draw_convert(frame, chunks[0]),
+            Screen::Settings => self.draw_settings(frame, chunks[0], &pal),
+        }
+        let footer = match self.screen {
+            Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
+            Screen::Login => "Tab/↑↓ field · ←→/Space choose · Enter confirm · 1/2 tabs · r refresh · ? help · Esc back",
+            Screen::Download => "Tab focus · Ctrl+S start · ←→ format · ? help · Esc back",
+            Screen::Queue => "j/k select · a add · d remove · c clear · r run · Esc back",
+            Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
+            Screen::Convert => "Enter convert · Esc back",
+            Screen::Settings => "j/k field · ←→/Space change · Enter edit/cycle · Tab or a/y/g tabs · ? help · Esc back",
+        };
+        frame.render_widget(
+            Paragraph::new(footer).style(Style::default().fg(rgb(pal.dim))),
+            chunks[1],
+        );
+        if self.help {
+            self.draw_help(frame, area, &pal);
+        }
+    }
+
+    fn draw_menu(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+            .split(area);
+        let items: Vec<ListItem> = MENU
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| {
+                let extra = if i == 7 {
+                    format!("  ({})", self.palette().name)
+                } else {
+                    String::new()
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(label.to_string(), Style::default().fg(rgb(pal.accent2))),
+                    Span::raw(extra),
+                ]))
+            })
+            .collect();
+        let list = List::new(items)
+            .block(self.block(&format!("Bulker {} — music downloader", crate::VERSION)))
+            .highlight_style(
+                Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▶ ");
+        let mut state = ListState::default();
+        state.select(Some(self.menu_idx));
+        frame.render_stateful_widget(list, cols[0], &mut state);
+
+        let yt = if !self.cfg.browser.trim().is_empty() {
+            format!("browser: {}", self.cfg.browser)
+        } else if let Some(f) = self.cfg.youtube_cookies_file.as_deref() {
+            format!("cookies file: {f}")
+        } else {
+            "none configured — open Login".to_string()
+        };
+        let wrapper_line = if self.status.wrapper_up {
+            match self.status.apple_session.as_deref() {
+                Some(s) => format!("reachable · session: {s}"),
+                None => "reachable · session: 2FA pending".to_string(),
+            }
+        } else {
+            "not reachable (only needed for Apple ALAC)".to_string()
+        };
+        let lines = vec![
+            Line::from(Span::styled(MENU[self.menu_idx].0, Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))),
+            Line::from(""),
+            Line::from(MENU[self.menu_idx].1),
+            Line::from(""),
+            Line::from(Span::styled(format!("Palette   {}", pal.name), Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(format!("YouTube   {yt}"), Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(format!("Wrapper   {} — {wrapper_line}", self.status.wrapper_url), Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(format!("Downloads {}", self.cfg.download_dir), Style::default().fg(rgb(pal.dim)))),
+            Line::from(""),
+            self.message_line(pal),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block("Details")).wrap(Wrap { trim: true }),
+            cols[1],
+        );
+    }
+
+    fn message_line(&self, pal: &Palette) -> Line<'static> {
+        if self.message.is_empty() {
+            Line::from(Span::styled("Press ? for help.", Style::default().fg(rgb(pal.dim))))
+        } else {
+            let color = if self.message_err { RED } else { GREEN };
+            Line::from(Span::styled(self.message.clone(), Style::default().fg(rgb(color))))
+        }
+    }
+
+    fn draw_login(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(0), Constraint::Length(3)])
+            .split(area);
+        let yt_on = self.login.tab == Tab::Youtube;
+        let tab_line = Line::from(vec![
+            Span::styled(
+                if yt_on { "◆ YouTube Music" } else { "○ YouTube Music" },
+                if yt_on { focus_style(pal) } else { dim_style(pal) },
+            ),
+            Span::raw("   "),
+            Span::styled(
+                if yt_on { "○ Apple Music" } else { "◆ Apple Music" },
+                if yt_on { dim_style(pal) } else { focus_style(pal) },
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(tab_line).block(self.block("Bulker — Login")),
+            rows[0],
+        );
+        if yt_on {
+            self.draw_login_youtube(frame, rows[1], pal);
+        } else {
+            self.draw_login_apple(frame, rows[1], pal);
+        }
+        frame.render_widget(
+            Paragraph::new(self.message_line(pal)).block(self.block("Session")),
+            rows[2],
+        );
+    }
+
+    fn field_label(&self, label: &str, focused: bool, pal: &Palette) -> Line<'static> {
+        Line::from(vec![
+            Span::styled(if focused { "▶ " } else { "  " }, Style::default().fg(rgb(if focused { pal.accent } else { pal.dim }))),
+            Span::styled(format!("{label:<10}"), if focused { focus_style(pal) } else { dim_style(pal) }),
+        ])
+    }
+
+    fn draw_login_youtube(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let block = self.block("YouTube Music — cookies");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
+                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
+                Constraint::Length(2), Constraint::Min(0),
+            ])
+            .split(inner);
+        let mk = |app: &App, field: usize| app.login_enabled(field);
+        let choice_span = |on: bool, label: &str| {
+            Span::styled(
+                format!("{} {label}", if on { "◉" } else { "○" }),
+                if on { focus_style(pal) } else { dim_style(pal) },
+            )
+        };
+        let mut src = self.field_label("Source", self.login.yt_field == YT_SOURCE, pal);
+        src.spans.push(choice_span(!self.login.yt_source_file, "Browser cookies"));
+        src.spans.push(Span::raw("  "));
+        src.spans.push(choice_span(self.login.yt_source_file, "cookies.txt file"));
+        frame.render_widget(Paragraph::new(src), rows[0]);
+
+        let mut br = self.field_label("Browser", self.login.yt_field == YT_BROWSER, pal);
+        let bstyle = if mk(self, YT_BROWSER) { focus_style(pal) } else { dim_style(pal) };
+        br.spans.push(Span::styled(format!("▶ {}", BROWSERS[self.login.yt_browser_idx]), bstyle));
+        frame.render_widget(Paragraph::new(br), rows[1]);
+
+        frame.render_widget(Paragraph::new(self.field_label("Profile", self.login.yt_field == YT_PROFILE, pal)), Rect { width: 12, ..rows[2] });
+        frame.render_widget(&self.yt_profile_area, Rect { x: rows[2].x + 12, width: rows[2].width.saturating_sub(12), ..rows[2] });
+        frame.render_widget(Paragraph::new(self.field_label("File", self.login.yt_field == YT_FILE, pal)), Rect { width: 12, ..rows[3] });
+        frame.render_widget(&self.yt_file_area, Rect { x: rows[3].x + 12, width: rows[3].width.saturating_sub(12), ..rows[3] });
+
+        let mut act = self.field_label("Action", self.login.yt_field == YT_ACTION, pal);
+        act.spans.push(Span::styled(
+            "[ Save & verify with yt-dlp ]",
+            if self.login.yt_field == YT_ACTION { focus_style(pal) } else { dim_style(pal) },
+        ));
+        frame.render_widget(Paragraph::new(act), rows[4]);
+
+        let configured = if !self.cfg.browser.trim().is_empty() {
+            Line::from(vec![Span::styled("● ", Style::default().fg(rgb(GREEN))), Span::styled(format!("browser: {}", self.cfg.browser), Style::default().fg(rgb(GREEN)))])
+        } else if self.cfg.youtube_cookies_file.as_deref().is_some_and(|f| !f.trim().is_empty()) {
+            Line::from(vec![Span::styled("● ", Style::default().fg(rgb(GREEN))), Span::styled(format!("cookies file: {}", self.cfg.youtube_cookies_file.as_deref().unwrap()), Style::default().fg(rgb(GREEN)))])
+        } else {
+            Line::from(vec![Span::styled("○ ", Style::default().fg(rgb(pal.dim))), Span::styled("none configured — set one above, then Save", Style::default().fg(rgb(pal.dim)))])
+        };
+        frame.render_widget(Paragraph::new(configured), rows[5]);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled("Sign in at music.youtube.com in that browser; yt-dlp reads its cookies directly. Bulker stores no cookies.", Style::default().fg(rgb(pal.dim)))),
+                Line::from(Span::styled("Export a Netscape cookies.txt from your browser if using the file source.", Style::default().fg(rgb(pal.dim)))),
+            ]).wrap(Wrap { trim: true }),
+            rows[6],
+        );
+    }
+
+    fn status_span(&self, ok: bool, text: String, pal: &Palette) -> Line<'static> {
+        Line::from(vec![
+            Span::styled(if ok { "● " } else { "○ " }, Style::default().fg(rgb(if ok { GREEN } else { pal.dim }))),
+            Span::styled(text, if ok { Style::default().fg(rgb(GREEN)) } else { dim_style(pal) }),
+        ])
+    }
+
+    fn draw_login_apple(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let block = self.block("Apple Music — wrapper-v2 + gamdl");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
+                Constraint::Length(1), Constraint::Length(1), Constraint::Length(1),
+                Constraint::Length(1), Constraint::Length(2),
+            ])
+            .split(inner);
+        let mut w = self.field_label("Wrapper", false, pal);
+        w.spans.extend(self.status_span(self.status.wrapper_up,
+            if self.status.wrapper_up { format!("{} reachable", self.status.wrapper_url) }
+            else { format!("{} not reachable — s in Wrapper screen starts it", self.status.wrapper_url) }, pal).spans);
+        frame.render_widget(Paragraph::new(w), rows[0]);
+        let mut s = self.field_label("Session", false, pal);
+        let (ok, text) = if self.login.challenge_id.is_some() || self.status.apple_pending {
+            (false, "2FA login pending — finish it here".to_string())
+        } else {
+            match self.status.apple_session.as_deref() {
+                Some("authenticated") => (true, "authenticated".to_string()),
+                Some(other) => (false, other.to_string()),
+                None => (false, "unknown (wrapper not answering)".to_string()),
+            }
+        };
+        s.spans.extend(self.status_span(ok, text, pal).spans);
+        frame.render_widget(Paragraph::new(s), rows[1]);
+        let mut g = self.field_label("gamdl", false, pal);
+        let (ok, text) = if !self.status.gamdl {
+            (false, "not installed (uv tool install 'gamdl[widevine]')".to_string())
+        } else if self.status.gamdl_configured {
+            (true, "installed · auth/wrapper configured".to_string())
+        } else {
+            (false, "installed · not configured yet".to_string())
+        };
+        g.spans.extend(self.status_span(ok, text, pal).spans);
+        frame.render_widget(Paragraph::new(g), rows[2]);
+
+        frame.render_widget(Paragraph::new(self.field_label("Apple ID", self.login.apple_field == AP_ID, pal)), Rect { width: 12, ..rows[3] });
+        frame.render_widget(&self.apple_id_area, Rect { x: rows[3].x + 12, width: rows[3].width.saturating_sub(12), ..rows[3] });
+
+        let mut pw = self.field_label("Password", self.login.apple_field == AP_PASSWORD, pal);
+        pw.spans.push(if self.login.apple_password.is_empty() {
+            Span::styled("(empty)", dim_style(pal))
+        } else {
+            Span::styled("•".repeat(self.login.apple_password.chars().count()), focus_style(pal))
+        });
+        frame.render_widget(Paragraph::new(pw), rows[4]);
+
+        frame.render_widget(Paragraph::new(self.field_label("2FA code", self.login.apple_field == AP_CODE, pal)), Rect { width: 12, ..rows[5] });
+        if self.login.challenge_id.is_some() {
+            frame.render_widget(&self.apple_code_area, Rect { x: rows[5].x + 12, width: rows[5].width.saturating_sub(12), ..rows[5] });
+        } else {
+            frame.render_widget(
+                Paragraph::new(Span::styled("(appears after Login, when Apple asks)", dim_style(pal))),
+                Rect { x: rows[5].x + 12, width: rows[5].width.saturating_sub(12), ..rows[5] });
+        }
+
+        let mut act = self.field_label("Action", self.login.apple_field == AP_ACTION, pal);
+        act.spans.push(Span::styled(
+            if self.login.challenge_id.is_some() { "[ Submit 2FA code ]" } else { "[ Login via wrapper-v2 ]" },
+            if self.login.apple_field == AP_ACTION { focus_style(pal) } else { dim_style(pal) },
+        ));
+        frame.render_widget(Paragraph::new(act), rows[6]);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled("Password goes only to loopback wrapper-v2; never saved. Start it from the Wrapper screen (s).", Style::default().fg(rgb(pal.dim)))),
+                Line::from(Span::styled("ALAC needs this session; AAC needs gamdl auth.", Style::default().fg(rgb(pal.dim)))),
+            ]).wrap(Wrap { trim: true }),
+            rows[7],
+        );
+    }
+
+    fn draw_download(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
+            .split(area);
+        let title = if self.download_focus == DlFocus::Urls { "URLs (one per line) ▶" } else { "URLs (one per line)" };
+        let block = self.block(title);
+        let inner = block.inner(cols[0]);
+        frame.render_widget(block, cols[0]);
+        frame.render_widget(&self.download_area, inner);
+
+        let mut fmt = self.field_label("Format", self.download_focus == DlFocus::Format, pal);
+        fmt.spans.push(Span::styled(
+            format!("◀ {} ▶", YT_FORMATS[self.dl_format_idx]),
+            if self.download_focus == DlFocus::Format { focus_style(pal) } else { Style::default().fg(rgb(pal.accent2)) },
+        ));
+        let mut start = self.field_label("Action", self.download_focus == DlFocus::Start, pal);
+        start.spans.push(Span::styled(
+            "[ Start download ]",
+            if self.download_focus == DlFocus::Start { focus_style(pal) } else { dim_style(pal) },
+        ));
+        let lines = vec![
+            fmt,
+            Line::from(""),
+            start,
+            Line::from(""),
+            Line::from(Span::styled("Apple links go to gamdl; others are rewritten to music.youtube.com.", Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(format!("Configured YouTube format: {}", self.cfg.youtube_format), Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(format!("Downloads: {}", self.cfg.download_dir), Style::default().fg(rgb(pal.dim)))),
+            Line::from(""),
+            self.message_line(pal),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block("Download")).wrap(Wrap { trim: true }),
+            cols[1],
+        );
+    }
+
+    fn draw_queue(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
+            .split(area);
+        let items: Vec<ListItem> = if self.queue_items.is_empty() {
+            vec![ListItem::new(Span::styled("Queue is empty — press a to add a URL", dim_style(pal)))]
+        } else {
+            self.queue_items.iter().enumerate()
+                .map(|(i, u)| ListItem::new(format!("{}. {}", i + 1, u))).collect()
+        };
+        let list = List::new(items)
+            .block(self.block(&format!("Queue ({})", self.queue_items.len())))
+            .highlight_style(Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▶ ");
+        let mut state = ListState::default();
+        if !self.queue_items.is_empty() {
+            state.select(Some(self.queue_idx));
+        }
+        frame.render_stateful_widget(list, cols[0], &mut state);
+
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(5), Constraint::Min(0)])
+            .split(cols[1]);
+        let title = if self.queue_add_focus { "Add URL ▶" } else { "Add URL (a)" };
+        let block = self.block(title);
+        let inner = block.inner(right[0]);
+        frame.render_widget(block, right[0]);
+        frame.render_widget(&self.queue_add_area, inner);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled("r runs the queue (TUI suspends while downloading).", Style::default().fg(rgb(pal.dim)))),
+                Line::from(Span::styled("Failed items stay queued; run again to resume.", Style::default().fg(rgb(pal.dim)))),
+                Line::from(""),
+                self.message_line(pal),
+            ]).block(self.block("Queue run")).wrap(Wrap { trim: true }),
+            right[1],
+        );
+    }
+
+    fn draw_wrapper(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let (ok, session) = if self.login.challenge_id.is_some() || self.status.apple_pending {
+            (false, "2FA login pending — finish in Login (a)".to_string())
+        } else {
+            match self.status.apple_session.as_deref() {
+                Some("authenticated") => (true, "authenticated".to_string()),
+                Some(s) => (false, s.to_string()),
+                None => (false, "unknown".to_string()),
+            }
+        };
+        let lines = vec![
+            Line::from(""),
+            {
+                let mut l = self.field_label("Endpoint", false, pal);
+                l.spans.extend(self.status_span(self.status.wrapper_up, self.status.wrapper_url.clone(), pal).spans);
+                l
+            },
+            {
+                let mut l = self.field_label("Session", false, pal);
+                l.spans.extend(self.status_span(ok, session, pal).spans);
+                l
+            },
+            Line::from(Span::styled(
+                if self.status.gamdl { "gamdl installed" } else { "gamdl not installed" },
+                Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled(
+                "s start · x stop (keeps session volume) · l logs · a login · r refresh",
+                Style::default().fg(rgb(pal.dim)))),
+            Line::from(""),
+            self.message_line(pal),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block("wrapper-v2 — Apple ALAC")).wrap(Wrap { trim: true }),
+            area,
+        );
+    }
+
+    fn draw_convert(&mut self, frame: &mut Frame, area: Rect) {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(5), Constraint::Min(0)])
+            .split(area);
+        let block = self.block("Convert lossless ALAC/M4A to FLAC");
+        let inner = block.inner(rows[0]);
+        frame.render_widget(block, rows[0]);
+        frame.render_widget(&self.convert_area, inner);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from("Lossy files are refused; ALAC is converted losslessly."),
+                Line::from(Span::styled("Enter converts (TUI suspends while ffmpeg runs) · Esc back", Style::default().fg(rgb(self.palette().dim)))),
+                Line::from(""),
+                self.message_line(&self.palette()),
+            ]).block(self.block("Convert")).wrap(Wrap { trim: true }),
+            rows[1],
+        );
+    }
+
+    fn draw_settings(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let editing = self.settings_edit_area.is_some();
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(0),
+                Constraint::Length(if editing { 5 } else { 0 }),
+            ])
+            .split(area);
+        let tab_span = |active: bool, label: &str| {
+            Span::styled(
+                format!("{} {label}", if active { "◆" } else { "○" }),
+                if active { focus_style(pal) } else { dim_style(pal) },
+            )
+        };
+        let tabs = Line::from(vec![
+            tab_span(self.settings_tab == SettingTab::Apple, "Apple Music (a)"),
+            Span::raw("   "),
+            tab_span(self.settings_tab == SettingTab::YouTube, "YouTube (y)"),
+            Span::raw("   "),
+            tab_span(self.settings_tab == SettingTab::General, "General (g)"),
+        ]);
+        frame.render_widget(
+            Paragraph::new(tabs).block(self.block("Bulker — Settings")),
+            chunks[0],
+        );
+
+        let fields = Self::setting_fields(self.settings_tab);
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            let focused = i == self.settings_idx;
+            let value = self.setting_value(f.key);
+            let mut line = self.field_label("", focused, pal);
+            line.spans[1] = Span::styled(
+                format!("{:<18}", f.label),
+                if focused { focus_style(pal) } else { dim_style(pal) },
+            );
+            let (vtext, vstyle) = match (f.kind, value.is_empty()) {
+                (_, true) => ("(unset)".to_string(), dim_style(pal)),
+                (SettingKind::Bool, _) if value == "true" => ("on".to_string(), focus_style(pal)),
+                (SettingKind::Bool, _) => ("off".to_string(), dim_style(pal)),
+                _ => (value.clone(), Style::default().fg(rgb(pal.accent2))),
+            };
+            line.spans.push(Span::styled(vtext, vstyle));
+            if focused {
+                line.spans.push(Span::styled("  ←/→", dim_style(pal)));
+            }
+            lines.push(line);
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Saved to config.toml immediately. CLI flags still win per-run.",
+            dim_style(pal),
+        )));
+        lines.push(self.message_line(pal));
+        let title = format!(
+            "{} settings",
+            match self.settings_tab {
+                SettingTab::Apple => "Apple Music",
+                SettingTab::YouTube => "YouTube",
+                SettingTab::General => "General",
+            }
+        );
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block(&title)).wrap(Wrap { trim: true }),
+            chunks[1],
+        );
+
+        if editing {
+            let label = fields.get(self.settings_idx).map(|f| f.label).unwrap_or("");
+            let block = self.block(&format!("Editing {label} — Enter save · Esc cancel"));
+            let inner = block.inner(chunks[2]);
+            frame.render_widget(block, chunks[2]);
+            if let Some(edit) = self.settings_edit_area.as_ref() {
+                let ed: &TextArea = edit;
+                frame.render_widget(ed, inner);
+            }
+        }
+    }
+
+    fn draw_help(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let w = (area.width * 3 / 4).max(30).min(area.width.saturating_sub(4));
+        let h = (area.height * 3 / 4).max(10).min(area.height.saturating_sub(2));
+        let x = area.x + (area.width.saturating_sub(w)) / 2;
+        let y = area.y + (area.height.saturating_sub(h)) / 2;
+        let rect = Rect { x, y, width: w, height: h };
+        frame.render_widget(Clear, rect);
+        let lines = vec![
+            Line::from(Span::styled("Bulker — keys (?)", Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))),
+            Line::from(""),
+            Line::from("Global:  ? help · Esc back/close · Ctrl+C quit · Tab field"),
+            Line::from("Menu:    ↑/↓ or j/k · Enter open"),
+            Line::from("Login:   Tab/↑↓ field · ←→/Space choose · Enter confirm"),
+            Line::from("         1 YouTube / 2 Apple · r refresh"),
+            Line::from("         YouTube: browser cookies (yt-dlp) or cookies.txt"),
+            Line::from("         Apple: wrapper-v2 Apple ID + password + 6-digit 2FA"),
+            Line::from("Download: Ctrl+S start · ←→ format (Tab to Format)"),
+            Line::from("Queue:   a add · d remove · c clear · r run"),
+            Line::from("Wrapper: s start · x stop · l logs · a apple login"),
+            Line::from("Settings: j/k field · ←→ cycle/toggle · Enter edit · a/y/g tabs"),
+            Line::from("Convert: Enter runs ffmpeg conversion"),
+            Line::from(""),
+            Line::from(Span::styled("CLI equivalents still work: bulker-rs music|queue|wrapper|doctor|login --line", Style::default().fg(rgb(pal.dim)))),
+            Line::from(Span::styled("BULKER_TUI=0 or NO_COLOR or non-TTY falls back to the line menu.", Style::default().fg(rgb(pal.dim)))),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines).block(self.block("Help")).wrap(Wrap { trim: true }),
+            rect,
+        );
+    }
+}
+
+fn rgb(c: (u8, u8, u8)) -> Color {
+    Color::Rgb(c.0, c.1, c.2)
+}
+fn focus_style(pal: &Palette) -> Style {
+    Style::default().fg(rgb(pal.accent2)).add_modifier(Modifier::BOLD)
+}
+fn dim_style(pal: &Palette) -> Style {
+    Style::default().fg(rgb(pal.dim))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Choice,
+    Text,
+    Secret,
+    Action,
+}
+
+/// Run the TUI. Returns the (possibly updated) config and exit code.
+pub fn run(cfg: Config, path: PathBuf, initial: Initial) -> Result<(Config, i32), String> {
+    let mut app = App::new(cfg, path, initial);
+    let mut terminal = ratatui::init();
+    let mut code = 0;
+    loop {
+        if let Err(e) = terminal.draw(|f| app.draw(f)) {
+            code = 1;
+            app.set_msg(format!("TUI draw failed: {e}"), true);
+            break;
+        }
+        if let Some(blocking) = app.pending.take() {
+            app.execute_blocking(blocking);
+            continue;
+        }
+        let key = match event::read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => k,
+            Ok(_) => continue,
+            Err(_) => { code = 1; break; }
+        };
+        match app.handle_key(key) {
+            Flow::Continue => {}
+            Flow::Quit => break,
+            Flow::External(act) => {
+                ratatui::restore();
+                let msg = execute_external(&mut app, act);
+                println!("\n{msg}");
+                println!("Press Enter to return to the Bulker TUI…");
+                let _ = util::read_line("");
+                terminal = ratatui::init();
+            }
+        }
+    }
+    ratatui::restore();
+    Ok((app.cfg, code))
+}
+
+fn execute_external(app: &mut App, act: External) -> String {
+    let code = match &act {
+        External::Download { urls, format } => {
+            let opts = DownloadOptions { format: Some(format.clone()), ..Default::default() };
+            if engine::download_all(urls, &app.cfg, &opts) { 0 } else { 1 }
+        }
+        External::QueueRun => queue::run(&["run".to_string()], &app.cfg),
+        External::Convert(p) => audio::run_convert(&[p.clone()]),
+        External::Doctor => setup::run_doctor(&app.cfg, false),
+        External::Setup => {
+            let (mut fresh, p, _) = Config::load();
+            match setup::run_setup(&mut fresh, &p) {
+                Ok(()) => { app.cfg = fresh; 0 }
+                Err(e) => { eprintln!("setup failed: {e}"); 1 }
+            }
+        }
+        External::WrapperStart => wrapper::run(&["start".to_string()], &app.cfg),
+        External::WrapperStop => wrapper::run(&["stop".to_string()], &app.cfg),
+        External::WrapperLogs => wrapper::run(&["logs".to_string()], &app.cfg),
+    };
+    match act {
+        External::Setup => app.refresh(),
+        _ => {}
+    }
+    if matches!(act, External::QueueRun) {
+        app.reload_queue();
+    }
+    format!("Done (exit {code}).")
+}
+
+/// True when the ratatui app should be used (TTY, not forced off).
+pub fn tui_enabled() -> bool {
+    if std::env::var_os("BULKER_TUI").is_some_and(|v| v == "0") {
+        return false;
+    }
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    if std::env::var("TERM").is_ok_and(|t| t.eq_ignore_ascii_case("dumb")) {
+        return false;
+    }
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+
+    fn test_app() -> App {
+        let cfg = Config::default();
+        App::new(cfg, PathBuf::from("/tmp/bulker-app-test.toml"), Initial::Menu)
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn menu_navigation_wraps_and_opens_login() {
+        let mut app = test_app();
+        app.handle_key(key(KeyCode::Up)); // wraps to last (Quit)
+        assert_eq!(app.menu_idx, MENU.len() - 1);
+        app.menu_idx = 4; // Login
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.screen, Screen::Login);
+    }
+
+    #[test]
+    fn help_toggles_with_question_mark() {
+        let mut app = test_app();
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(app.help);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.help);
+    }
+
+    #[test]
+    fn login_tab_switch_and_field_skip() {
+        let mut app = test_app();
+        app.screen = Screen::Login;
+        app.handle_key(key(KeyCode::Char('2')));
+        assert_eq!(app.login.tab, Tab::Apple);
+        // Source->Browser->Profile->Action skips the file field (browser source)
+        app.login.tab = Tab::Youtube;
+        app.login.yt_field = YT_SOURCE;
+        app.login_move(1);
+        assert_eq!(app.login.yt_field, YT_BROWSER);
+        app.login_move(1);
+        assert_eq!(app.login.yt_field, YT_PROFILE);
+        app.login_move(1);
+        assert_eq!(app.login.yt_field, YT_ACTION);
+    }
+
+    #[test]
+    fn settings_cycle_and_tabs() {
+        let mut app = test_app();
+        app.screen = Screen::Settings;
+        assert_eq!(app.cfg.apple_codec, "aac");
+        app.setting_cycle(1);
+        assert_eq!(app.cfg.apple_codec, "aac-he");
+        app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(app.settings_tab, SettingTab::YouTube);
+        app.handle_key(key(KeyCode::Char('g')));
+        assert_eq!(app.settings_tab, SettingTab::General);
+    }
+
+    #[test]
+    fn renders_menu_and_login_with_test_backend() {
+        use ratatui::backend::TestBackend;
+        let mut app = test_app();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Download music"), "{text}");
+        assert!(text.contains("Login"), "{text}");
+
+        app.screen = Screen::Login;
+        app.login.tab = Tab::Apple;
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("wrapper-v2"), "{text}");
+        assert!(text.contains("Apple ID"), "{text}");
+    }
+}

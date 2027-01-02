@@ -5,8 +5,8 @@
 #   abuild checksum        # fills sha512sums after the tag exists
 #   abuild -r
 pkgname=bulker-rs
-_tag="v1.3.0-alpha"
-pkgver=1.3.0_alpha
+_tag="v1.3.0-beta.1"
+pkgver=1.3.0_beta1
 pkgrel=0
 pkgdesc="Cross-platform music downloader wrapper: yt-dlp, gamdl + wrapper-v2, FLAC"
 url="https://github.com/labalal/Bulker"
@@ -18,7 +18,7 @@ optdepends="aria2: faster multi-connection downloads
 	gamdl: Apple Music downloads (external tool)
 	android-tools: push music to an Android phone"
 source="https://github.com/labalal/Bulker/archive/refs/tags/$_tag.tar.gz"
-builddir="$srcdir/Bulker-1.3.0-alpha"
+builddir="$srcdir/Bulker-1.3.0-beta.1"
 
 build() {
 	cargo build --release --manifest-path rust/Cargo.toml

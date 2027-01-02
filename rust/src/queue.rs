@@ -79,6 +79,45 @@ impl Queue {
     }
 }
 
+/// Queue entries for the TUI queue screen (same file `queue run` uses).
+pub fn items() -> Vec<String> {
+    Queue::load(&config::queue_path()).items
+}
+
+/// Add URLs without printing (TUI); returns (added, skipped).
+pub fn add_urls(urls: &[String]) -> Result<(usize, usize), String> {
+    let path = config::queue_path();
+    let mut queue = Queue::load(&path);
+    let (mut added, mut skipped) = (0, 0);
+    for raw in urls {
+        let u = raw.trim().to_string();
+        if u.is_empty() || !util::valid_url(&u) || queue.items.contains(&u) {
+            skipped += 1;
+            continue;
+        }
+        queue.items.push(u);
+        added += 1;
+    }
+    queue.save()?;
+    Ok((added, skipped))
+}
+
+pub fn remove_at(index: usize) -> Result<bool, String> {
+    let path = config::queue_path();
+    let mut queue = Queue::load(&path);
+    if index >= queue.items.len() {
+        return Ok(false);
+    }
+    queue.remove_indexes(vec![index]);
+    queue.save()?;
+    Ok(true)
+}
+
+pub fn clear_all() -> Result<(), String> {
+    let queue = Queue { path: config::queue_path(), items: Vec::new() };
+    queue.save()
+}
+
 pub fn run(args: &[String], cfg: &Config) -> i32 {
     let path = config::queue_path();
     let action = args.first().map(String::as_str).unwrap_or("list");
