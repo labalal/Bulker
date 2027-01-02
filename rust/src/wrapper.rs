@@ -574,16 +574,44 @@ pub fn run(args: &[String], cfg: &Config) -> i32 {
                 1
             }
         }
+        "restart" => {
+            let Some(file) = compose_file(cfg) else {
+                eprintln!(
+                    "wrapper-v2 compose file not found. Set wrapper_dir or BULKER_WRAPPER_DIR."
+                );
+                return 1;
+            };
+            let args = vec![
+                "compose".to_string(),
+                "-f".to_string(),
+                file.to_string_lossy().into_owned(),
+                "restart".to_string(),
+            ];
+            if util::run_inherit("docker", &args).is_err() {
+                eprintln!("docker compose restart failed");
+                return 1;
+            }
+            let url = endpoint_url(cfg);
+            for _ in 0..20 {
+                if tcp_up(&url) {
+                    println!("wrapper-v2 restarted and reachable at {url}");
+                    return 0;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            eprintln!("wrapper-v2 restarted but {url} is not answering yet. Check logs.");
+            1
+        }
         "auth" | "login" | "relogin" => relogin(cfg),
         "-h" | "--help" | "help" => {
-            println!("usage: bulker-rs wrapper [status|start|stop|logs|auth]");
+            println!("usage: bulker-rs wrapper [status|start|stop|restart|logs|auth]");
             println!(
                 "  auth (aliases: login, relogin)  Apple ID + 2FA JSON login through wrapper-v2"
             );
             0
         }
         other => {
-            eprintln!("unknown wrapper action '{other}' (status|start|stop|logs|auth)");
+            eprintln!("unknown wrapper action '{other}' (status|start|stop|restart|logs|auth)");
             2
         }
     }
