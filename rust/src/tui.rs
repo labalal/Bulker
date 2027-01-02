@@ -12,10 +12,21 @@ pub enum Theme {
 
 pub struct Palette {
     pub name: &'static str,
+    pub bg: (u8, u8, u8),
+    pub fg: (u8, u8, u8),
     pub accent: (u8, u8, u8),
     pub accent2: (u8, u8, u8),
     pub dim: (u8, u8, u8),
 }
+
+// Gruvbox dark base: #282828 bg, #ebdbb2 fg, #928374 gray.
+const GB_BG: (u8, u8, u8) = (40, 40, 40);
+const GB_FG: (u8, u8, u8) = (235, 219, 178);
+const GB_DIM: (u8, u8, u8) = (146, 131, 116);
+const GB_RED: (u8, u8, u8) = (251, 73, 52);
+const GB_ORANGE: (u8, u8, u8) = (254, 128, 25);
+const GB_YELLOW: (u8, u8, u8) = (250, 189, 47);
+const GB_AQUA: (u8, u8, u8) = (142, 192, 124);
 
 pub fn theme_from_config(value: &str, apple_active: bool) -> Theme {
     match value.trim().to_lowercase().as_str() {
@@ -29,18 +40,22 @@ pub fn theme_from_config(value: &str, apple_active: bool) -> Theme {
 pub fn palette(theme: Theme) -> Palette {
     match theme {
         Theme::Apple => Palette {
-            name: "Apple Music",
-            // Apple Music pink/red, with a soft rose secondary.
-            accent: (250, 45, 72),
-            accent2: (255, 100, 130),
-            dim: (142, 142, 147),
+            name: "Gruvbox · Apple",
+            bg: GB_BG,
+            fg: GB_FG,
+            // Gruvbox orange/yellow accent for Apple Music.
+            accent: GB_ORANGE,
+            accent2: GB_YELLOW,
+            dim: GB_DIM,
         },
         Theme::Youtube => Palette {
-            name: "YouTube Music",
-            // YouTube Music red, with a warm secondary.
-            accent: (255, 0, 51),
-            accent2: (255, 78, 106),
-            dim: (142, 142, 147),
+            name: "Gruvbox · YouTube",
+            bg: GB_BG,
+            fg: GB_FG,
+            // Gruvbox red/aqua accent for YouTube Music.
+            accent: GB_RED,
+            accent2: GB_AQUA,
+            dim: GB_DIM,
         },
     }
 }
@@ -131,8 +146,13 @@ mod tests {
     }
 
     #[test]
-    fn palettes_have_brand_accents() {
-        assert_eq!(palette(Theme::Apple).accent, (250, 45, 72));
-        assert_eq!(palette(Theme::Youtube).accent, (255, 0, 51));
+    fn palettes_use_gruvbox_colors() {
+        let apple = palette(Theme::Apple);
+        assert_eq!(apple.bg, (40, 40, 40));
+        assert_eq!(apple.fg, (235, 219, 178));
+        assert_eq!(apple.accent, (254, 128, 25));
+        let yt = palette(Theme::Youtube);
+        assert_eq!(yt.accent, (251, 73, 52));
+        assert_eq!(yt.accent2, (142, 192, 124));
     }
 }

@@ -270,7 +270,17 @@ impl LoginState {
                 self.set_message("Apple asked for another 2FA code.", false);
             }
             Ok(wrapper::ChallengeOutcome::Retry(m)) => self.set_message(m, true),
-            Err(e) => self.set_message(format!("Login failed: {e}"), true),
+            Err(e) => {
+                // wrapper-v2 cleared the challenge (expired, failed, or worker
+                // stopped). Return to the login form so a fresh code can start.
+                self.challenge_id = None;
+                self.apple_code.clear();
+                self.apple_field = AP_PASSWORD;
+                self.set_message(
+                    format!("Login failed: {e} — enter your password and press Login for a new code."),
+                    true,
+                );
+            }
         }
     }
 

@@ -146,18 +146,26 @@ fn run_music(args: &[String]) -> i32 {
 
 fn run_menu() -> i32 {
     let (mut cfg, path, existed) = Config::load();
+    // Ratatui TUI app on a real terminal; line menu below is the fallback
+    // (BULKER_TUI=0, NO_COLOR, TERM=dumb, pipes, or TUI start failure).
+    // On a first run, open the in-TUI setup screen instead of the line
+    // wizard. It saves config.toml when you finish, so later sessions go
+    // straight to the menu.
+    if app::tui_enabled() {
+        let initial = if existed {
+            app::Initial::Menu
+        } else {
+            app::Initial::Setup
+        };
+        match app::run(cfg.clone(), path.clone(), initial) {
+            Ok((_, code)) => return code,
+            Err(e) => eprintln!("TUI failed to start ({e}); falling back to the line menu."),
+        }
+    }
     if !existed {
         if let Err(e) = setup::run_setup(&mut cfg, &path) {
             eprintln!("setup failed: {e}");
             return 1;
-        }
-    }
-    // Ratatui TUI app on a real terminal; line menu below is the fallback
-    // (BULKER_TUI=0, NO_COLOR, TERM=dumb, pipes, or TUI start failure).
-    if app::tui_enabled() {
-        match app::run(cfg.clone(), path.clone(), app::Initial::Menu) {
-            Ok((_, code)) => return code,
-            Err(e) => eprintln!("TUI failed to start ({e}); falling back to the line menu."),
         }
     }
     loop {
