@@ -25,7 +25,7 @@ optdepends=('aria2: faster multi-connection downloads'
             'gamdl: Apple Music downloads (install via uv/pipx, external tool)'
             'android-tools: push music to an Android phone')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/labalal/Bulker/archive/refs/tags/$_tag.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('37f60e7c79fa248103676da510fdd5ee514e3eee90e99cf1a4d4deaf19d094b8')
 
 build() {
   cd "$srcdir/Bulker-$pkgver"

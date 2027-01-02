@@ -12,10 +12,10 @@ class Bulker < Formula
 
   if OS.mac? && Hardware::CPU.arm?
     url "https://github.com/labalal/Bulker/releases/download/v1.3.0-beta.2/bulker-rs-macos-arm64"
-    sha256 "UPDATE_WITH_MACOS_RELEASE_SHA256"
+    sha256 "2381f51d5aa5e914583774c9f6f9b079ffd401539c0f2129ca8249bef70bfe15"
   elsif OS.linux? && Hardware::CPU.intel?
     url "https://github.com/labalal/Bulker/releases/download/v1.3.0-beta.2/bulker-rs-linux-x86_64"
-    sha256 "UPDATE_WITH_LINUX_RELEASE_SHA256"
+    sha256 "958c9d0bd97f30ac602ca973d89901d5d291c66462990d634626cd685f6d5240"
   else
     odie "No prebuilt Bulker binary for this OS/arch — build from source: https://github.com/labalal/Bulker#install"
   end
