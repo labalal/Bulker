@@ -57,14 +57,15 @@ to touch `dev` yet.
 
 ## Release steps
 
-1. Merge `dev` -> `main`.
+1. Merge all feature branches into `dev` (`dev` is the integration/release
+   branch; `main` simply follows it).
 2. Update version in `rust/Cargo.toml`, `packaging/`, `flake.nix`, installers.
 3. Tag and push:
 
    ```sh
-   git tag v1.3.0-alpha
-   git push origin main v1.3.0-alpha
-   git push codeberg main
+   git tag v1.3.0-beta.1
+   git push origin dev v1.3.0-beta.1
+   git push codeberg dev
    ```
 
 4. Wait for the GitHub release workflow.
@@ -79,7 +80,7 @@ to touch `dev` yet.
   packaging rules.
 - Do not bundle Apple proprietary packages, wrapper-v2 images, DRM code, or
   user credentials.
-- After tagging `v1.3.0-alpha`, run `updpkgsums` in the AUR repo to replace `SKIP`,
+- After tagging `v1.3.0-beta.1`, run `updpkgsums` in the AUR repo to replace `SKIP`,
   regenerate `.SRCINFO`:
 
   ```sh
@@ -95,7 +96,7 @@ to touch `dev` yet.
   cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO bulker/
   cd bulker
   git add PKGBUILD .SRCINFO
-  git commit -m "Initial import: bulker 1.3.0alpha"
+  git commit -m "Initial import: bulker 1.3.0beta1"
   git push origin master
   ```
 
