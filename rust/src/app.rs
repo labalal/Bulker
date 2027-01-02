@@ -29,7 +29,7 @@ use ratatui::{
 };
 use ratatui_textarea::{CursorMove, TextArea};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const GREEN: (u8, u8, u8) = (72, 199, 142);
 const RED: (u8, u8, u8) = (255, 90, 90);
@@ -50,6 +50,7 @@ enum Screen {
     Wrapper,
     Convert,
     Settings,
+    Provider,
 }
 
 // Settings screen: ported from `feature/provider-settings-tabs`
@@ -112,6 +113,7 @@ enum External {
     Doctor,
     Setup,
     WrapperStart,
+    WrapperRestart,
     WrapperStop,
     WrapperLogs,
 }
@@ -120,6 +122,8 @@ enum External {
 enum Blocking {
     YtVerify,
     AppleAuth,
+    CancelChallenge,
+    CheckWritable,
 }
 
 #[derive(Debug)]
@@ -129,12 +133,28 @@ enum Flow {
     External(External),
 }
 
+const PROVIDER_ACTIONS: &[(&str, &str)] = &[
+    ("Login YouTube Music", "choose browser cookies or cookies.txt and verify with yt-dlp"),
+    ("Login / re-login Apple Music", "Apple ID + 2FA through wrapper-v2 (restarts the login)"),
+    ("Enter pending 2FA code", "finish an Apple 2FA challenge that is already waiting"),
+    ("Cancel pending 2FA", "abort the waiting wrapper-v2 challenge"),
+    ("Check download folder writable", "test-write a probe file in download_dir"),
+    ("Verify YouTube login", "ask yt-dlp which account it sees"),
+    ("Start wrapper-v2 (Docker)", "docker compose up -d"),
+    ("Restart wrapper-v2 container", "docker compose restart"),
+    ("Stop wrapper-v2", "docker compose stop (keeps the Apple session)"),
+    ("Wrapper logs", "last 100 lines of the wrapper-v2 container"),
+    ("Open provider settings", "Apple / YouTube / General config tabs"),
+    ("Refresh status", "re-check wrapper, session and tools"),
+];
+
 const MENU: &[(&str, &str)] = &[
     ("Download music", "best source quality (yt-dlp / gamdl)"),
     ("Queue", "resume after network loss"),
     ("Convert", "lossless ALAC/M4A to FLAC"),
     ("Wrapper-v2", "Apple ALAC / Hi-Res Lossless"),
     ("Login", "YouTube cookies / Apple Music"),
+    ("Providers & accounts", "connect, login, 2FA, Docker wrapper, checks"),
     ("Settings", "provider & general config (config.toml)"),
     ("Doctor", "check tools and auth"),
     ("Setup", "guided setup"),
@@ -170,6 +190,9 @@ pub struct App {
     settings_tab: SettingTab,
     settings_idx: usize,
     settings_edit_area: Option<TextArea<'static>>,
+    // Provider & account screen
+    provider_idx: usize,
+    provider_writable: Option<bool>,
     help: bool,
     pending: Option<Blocking>,
     message: String,
@@ -229,6 +252,8 @@ impl App {
             settings_tab: SettingTab::Apple,
             settings_idx: 0,
             settings_edit_area: None,
+            provider_idx: 0,
+            provider_writable: None,
             help: false,
             pending: None,
             message: String::new(),
@@ -298,6 +323,7 @@ impl App {
             Screen::Wrapper => self.on_wrapper_key(key),
             Screen::Convert => self.on_convert_key(key),
             Screen::Settings => self.on_settings_key(key),
+            Screen::Provider => self.on_provider_key(key),
         }
     }
 
@@ -340,10 +366,17 @@ impl App {
                         self.screen = Screen::Login;
                         Flow::Continue
                     }
-                    5 => { self.screen = Screen::Settings; Flow::Continue }
-                    6 => Flow::External(External::Doctor),
-                    7 => Flow::External(External::Setup),
-                    8 => { self.cycle_theme(); Flow::Continue }
+                    5 => {
+                        self.refresh();
+                        self.sync_pending_challenge();
+                        self.provider_idx = 0;
+                        self.screen = Screen::Provider;
+                        Flow::Continue
+                    }
+                    6 => { self.screen = Screen::Settings; Flow::Continue }
+                    7 => Flow::External(External::Doctor),
+                    8 => Flow::External(External::Setup),
+                    9 => { self.cycle_theme(); Flow::Continue }
                     _ => Flow::Quit,
                 }
             }
@@ -516,6 +549,37 @@ impl App {
                     },
                 }
             }
+            Blocking::CancelChallenge => {
+                let url = wrapper::endpoint_url(&self.cfg);
+                let id = self
+                    .login
+                    .challenge_id
+                    .clone()
+                    .or_else(|| wrapper::pending_challenge_id(&url));
+                match id {
+                    Some(id) => {
+                        wrapper::cancel_challenge(&url, &id);
+                        self.login.challenge_id = None;
+                        self.login.apple_code.clear();
+                        self.set_msg("Cancelled the pending Apple 2FA challenge.", false);
+                    }
+                    None => self.set_msg("No 2FA challenge is pending.", true),
+                }
+                self.refresh();
+            }
+            Blocking::CheckWritable => {
+                let dir = self.cfg.download_dir();
+                match check_writable(&dir) {
+                    Ok(()) => {
+                        self.provider_writable = Some(true);
+                        self.set_msg(format!("Download folder is writable: {}", dir.display()), false);
+                    }
+                    Err(e) => {
+                        self.provider_writable = Some(false);
+                        self.set_msg(format!("Download folder is NOT writable: {e}"), true);
+                    }
+                }
+            }
             Blocking::AppleAuth => {
                 let url = wrapper::endpoint_url(&self.cfg);
                 if let Some(challenge) = self.login.challenge_id.clone() {
@@ -545,6 +609,102 @@ impl App {
                 self.sync_pending_challenge();
             }
         }
+    }
+
+    // ---- providers & accounts ----
+
+    fn open_login(&mut self, tab: Tab) -> Flow {
+        self.refresh();
+        self.login.tab = tab;
+        if tab == Tab::Apple {
+            self.sync_pending_challenge();
+        }
+        self.screen = Screen::Login;
+        Flow::Continue
+    }
+
+    fn provider_action(&mut self, idx: usize) -> Flow {
+        match idx {
+            0 => self.open_login(Tab::Youtube),
+            1 => {
+                // Login button for Apple: restart the login flow (keeps a pending challenge).
+                self.open_login(Tab::Apple)
+            }
+            2 => {
+                self.refresh();
+                self.sync_pending_challenge();
+                if self.login.challenge_id.is_some() || self.status.apple_pending {
+                    self.login.tab = Tab::Apple;
+                    self.login.apple_field = AP_CODE;
+                    self.screen = Screen::Login;
+                    self.set_msg("Enter the 6-digit 2FA code, then press Enter on Action.", false);
+                } else {
+                    self.set_msg("No Apple 2FA challenge is pending. Start a new Apple login first.", true);
+                }
+                Flow::Continue
+            }
+            3 => {
+                self.refresh();
+                if self.status.apple_pending || self.login.challenge_id.is_some() {
+                    self.set_msg("Cancelling the pending 2FA challenge …", false);
+                    self.pending = Some(Blocking::CancelChallenge);
+                } else {
+                    self.set_msg("No 2FA challenge is pending.", true);
+                }
+                Flow::Continue
+            }
+            4 => {
+                self.set_msg("Checking download folder …", false);
+                self.pending = Some(Blocking::CheckWritable);
+                Flow::Continue
+            }
+            5 => {
+                self.login = LoginState::new(&self.cfg, Tab::Youtube);
+                self.set_msg("Verifying YouTube login with yt-dlp …", false);
+                self.pending = Some(Blocking::YtVerify);
+                Flow::Continue
+            }
+            6 => Flow::External(External::WrapperStart),
+            7 => Flow::External(External::WrapperRestart),
+            8 => Flow::External(External::WrapperStop),
+            9 => Flow::External(External::WrapperLogs),
+            10 => {
+                self.screen = Screen::Settings;
+                Flow::Continue
+            }
+            11 => {
+                self.refresh();
+                self.sync_pending_challenge();
+                self.set_msg("Provider status refreshed.", false);
+                Flow::Continue
+            }
+            _ => Flow::Continue,
+        }
+    }
+
+    fn on_provider_key(&mut self, key: KeyEvent) -> Flow {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.goto_menu(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.provider_idx = (self.provider_idx + 1) % PROVIDER_ACTIONS.len();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.provider_idx =
+                    (self.provider_idx + PROVIDER_ACTIONS.len() - 1) % PROVIDER_ACTIONS.len();
+            }
+            KeyCode::Enter => return self.provider_action(self.provider_idx),
+            KeyCode::Char('1') => return self.provider_action(0),
+            KeyCode::Char('2') => return self.provider_action(1),
+            KeyCode::Char('3') => return self.provider_action(2),
+            KeyCode::Char('c') => return self.provider_action(4),
+            KeyCode::Char('v') => return self.provider_action(5),
+            KeyCode::Char('w') => return self.provider_action(6),
+            KeyCode::Char('x') => return self.provider_action(8),
+            KeyCode::Char('l') => return self.provider_action(9),
+            KeyCode::Char('r') => return self.provider_action(11),
+            _ => {}
+        }
+        Flow::Continue
     }
 
     // ---- download ----
@@ -854,6 +1014,7 @@ impl App {
             Screen::Wrapper => self.draw_wrapper(frame, chunks[0], &pal),
             Screen::Convert => self.draw_convert(frame, chunks[0]),
             Screen::Settings => self.draw_settings(frame, chunks[0], &pal),
+            Screen::Provider => self.draw_provider(frame, chunks[0], &pal),
         }
         let footer = match self.screen {
             Screen::Menu => "↑/↓ or j/k select · Enter open · ? help · q quit",
@@ -863,6 +1024,7 @@ impl App {
             Screen::Wrapper => "s start · x stop · l logs · a login · r refresh · Esc back",
             Screen::Convert => "Enter convert · Esc back",
             Screen::Settings => "j/k field · ←→/Space change · Enter edit/cycle · Tab or a/y/g tabs · ? help · Esc back",
+            Screen::Provider => "j/k move · Enter run · 1 yt login · 2 apple login · 3 2FA code · c check folder · r refresh · Esc back",
         };
         frame.render_widget(
             Paragraph::new(footer).style(Style::default().fg(rgb(pal.dim))),
@@ -881,8 +1043,8 @@ impl App {
         let items: Vec<ListItem> = MENU
             .iter()
             .enumerate()
-            .map(|(i, (label, _))| {
-                let extra = if i == 7 {
+            .map(|(_i, (label, _))| {
+                let extra = if *label == "Theme" {
                     format!("  ({})", self.palette().name)
                 } else {
                     String::new()
@@ -1342,6 +1504,114 @@ impl App {
         }
     }
 
+    fn draw_provider(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(area);
+        let items: Vec<ListItem> = PROVIDER_ACTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| {
+                let mut spans = vec![Span::styled(
+                    format!("{label:<30}"),
+                    if i == self.provider_idx {
+                        focus_style(pal)
+                    } else {
+                        Style::default().fg(rgb(pal.accent2))
+                    },
+                )];
+                if i == self.provider_idx {
+                    spans.push(Span::styled("  Enter", dim_style(pal)));
+                }
+                ListItem::new(Line::from(spans))
+            })
+            .collect();
+        let list = List::new(items)
+            .block(self.block("Providers & accounts — actions"))
+            .highlight_style(Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▶ ");
+        let mut state = ListState::default();
+        state.select(Some(self.provider_idx));
+        frame.render_stateful_widget(list, cols[0], &mut state);
+
+        let apple = if !self.status.wrapper_up {
+            (false, "wrapper-v2 not reachable".to_string())
+        } else if self.login.challenge_id.is_some() || self.status.apple_pending {
+            (false, "2FA login pending — enter the code".to_string())
+        } else {
+            match self.status.apple_session.as_deref() {
+                Some("authenticated") => (true, "authenticated".to_string()),
+                Some(s) => (false, s.to_string()),
+                None => (false, "unknown (no /session reply)".to_string()),
+            }
+        };
+        let (yt_ok, yt) = if !self.cfg.browser.trim().is_empty() {
+            (true, format!("browser cookies: {}", self.cfg.browser))
+        } else if self
+            .cfg
+            .youtube_cookies_file
+            .as_deref()
+            .is_some_and(|f| !f.trim().is_empty())
+        {
+            (true, format!("cookies.txt: {}", self.cfg.youtube_cookies_file.as_deref().unwrap_or("")))
+        } else {
+            (false, "not configured — login to set cookies".to_string())
+        };
+        let (wr_ok, wr) = match self.provider_writable {
+            Some(true) => (true, format!("{} (writable)", self.cfg.download_dir)),
+            Some(false) => (false, format!("{} (NOT writable)", self.cfg.download_dir)),
+            None => (false, format!("{} (not checked — c)", self.cfg.download_dir)),
+        };
+        let tool = |ok: bool| if ok { "yes" } else { "no" };
+        let desc = PROVIDER_ACTIONS
+            .get(self.provider_idx)
+            .map(|a| a.1)
+            .unwrap_or("");
+        let mut apple_line = self.field_label("Apple", false, pal);
+        apple_line.spans.extend(self.status_span(apple.0, apple.1, pal).spans);
+        let mut yt_line = self.field_label("YouTube", false, pal);
+        yt_line.spans.extend(self.status_span(yt_ok, yt, pal).spans);
+        let mut wr_line = self.field_label("Folder", false, pal);
+        wr_line.spans.extend(self.status_span(wr_ok, wr, pal).spans);
+        let lines = vec![
+            Line::from(Span::styled(
+                desc,
+                Style::default().fg(rgb(pal.accent)).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            apple_line,
+            Line::from(Span::styled(
+                format!("      {}", self.status.wrapper_url),
+                dim_style(pal),
+            )),
+            yt_line,
+            wr_line,
+            Line::from(Span::styled(
+                format!(
+                    "      yt-dlp {} · gamdl {} · docker {}",
+                    tool(self.status.yt_dlp),
+                    tool(self.status.gamdl),
+                    tool(util::which("docker"))
+                ),
+                dim_style(pal),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "2FA codes are checked by wrapper-v2 when you submit them. The Apple login button restarts the login flow.",
+                dim_style(pal),
+            )),
+            Line::from(""),
+            self.message_line(pal),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(self.block("Provider status"))
+                .wrap(Wrap { trim: true }),
+            cols[1],
+        );
+    }
+
     fn draw_help(&mut self, frame: &mut Frame, area: Rect, pal: &Palette) {
         let w = (area.width * 3 / 4).max(30).min(area.width.saturating_sub(4));
         let h = (area.height * 3 / 4).max(10).min(area.height.saturating_sub(2));
@@ -1361,6 +1631,7 @@ impl App {
             Line::from("Download: Ctrl+S start · ←→ format (Tab to Format)"),
             Line::from("Queue:   a add · d remove · c clear · r run"),
             Line::from("Wrapper: s start · x stop · l logs · a apple login"),
+            Line::from("Providers: Enter run · 1/2 login · 3 2FA code · c folder check · r refresh"),
             Line::from("Settings: j/k field · ←→ cycle/toggle · Enter edit · a/y/g tabs"),
             Line::from("Convert: Enter runs ffmpeg conversion"),
             Line::from(""),
@@ -1372,6 +1643,15 @@ impl App {
             rect,
         );
     }
+}
+
+/// Test that the download folder exists and accepts a write+delete probe.
+fn check_writable(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let probe = dir.join(".bulker-write-test");
+    std::fs::write(&probe, b"ok").map_err(|e| format!("{e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 fn rgb(c: (u8, u8, u8)) -> Color {
@@ -1446,11 +1726,16 @@ fn execute_external(app: &mut App, act: External) -> String {
             }
         }
         External::WrapperStart => wrapper::run(&["start".to_string()], &app.cfg),
+        External::WrapperRestart => wrapper::run(&["restart".to_string()], &app.cfg),
         External::WrapperStop => wrapper::run(&["stop".to_string()], &app.cfg),
         External::WrapperLogs => wrapper::run(&["logs".to_string()], &app.cfg),
     };
     match act {
-        External::Setup => app.refresh(),
+        External::Setup
+        | External::WrapperStart
+        | External::WrapperRestart
+        | External::WrapperStop
+        | External::WrapperLogs => app.refresh(),
         _ => {}
     }
     if matches!(act, External::QueueRun) {
@@ -1537,6 +1822,31 @@ mod tests {
     }
 
     #[test]
+    fn provider_actions_open_login_and_2fa() {
+        let mut app = test_app();
+        app.screen = Screen::Provider;
+        app.provider_idx = 0;
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.login.tab, Tab::Youtube);
+        app.screen = Screen::Provider;
+        app.handle_key(key(KeyCode::Char('2')));
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.login.tab, Tab::Apple);
+    }
+
+    #[test]
+    fn writable_check_detects_writable_and_bad_path() {
+        let dir = std::env::temp_dir().join(format!("bulker-writable-test-{}", std::process::id()));
+        assert!(check_writable(&dir).is_ok());
+        assert!(!dir.join(".bulker-write-test").exists());
+        let bad = dir.join("file-not-dir");
+        std::fs::write(&bad, b"x").unwrap();
+        assert!(check_writable(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_menu_and_login_with_test_backend() {
         use ratatui::backend::TestBackend;
         let mut app = test_app();
@@ -1565,5 +1875,18 @@ mod tests {
             .collect();
         assert!(text.contains("wrapper-v2"), "{text}");
         assert!(text.contains("Apple ID"), "{text}");
+
+        app.screen = Screen::Provider;
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Providers & accounts"), "{text}");
+        assert!(text.contains("Login YouTube Music"), "{text}");
+        assert!(text.contains("Restart wrapper-v2"), "{text}");
     }
 }

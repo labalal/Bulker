@@ -2,7 +2,7 @@
 
 use crate::telemetry;
 use std::ffi::OsStr;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -130,13 +130,77 @@ pub fn collect_audio(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Shared Tokio runtime for the downloader and tool processes (one per app).
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+/// Async process runner: on a terminal the tool keeps the terminal (progress
+/// bars, colors, prompts); otherwise stdout/stderr are read as async streams
+/// and forwarded line by line while the child runs.
+async fn run_async<const INHERIT: bool>(
+    prog: &str,
+    args: &[String],
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    if INHERIT {
+        return tokio::process::Command::new(prog).args(args).status().await;
+    }
+    let mut child = tokio::process::Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take();
+    let err = child.stderr.take();
+    let pump = |pipe: Option<tokio::process::ChildStdout>| async move {
+        let Some(pipe) = pipe else { return };
+        let mut lines = BufReader::new(pipe).lines();
+        let mut sink = tokio::io::stdout();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = sink.write_all(line.as_bytes()).await;
+            let _ = sink.write_all(b"\n").await;
+        }
+        let _ = sink.flush().await;
+    };
+    let pump_err = |pipe: Option<tokio::process::ChildStderr>| async move {
+        let Some(pipe) = pipe else { return };
+        let mut lines = BufReader::new(pipe).lines();
+        let mut sink = tokio::io::stderr();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = sink.write_all(line.as_bytes()).await;
+            let _ = sink.write_all(b"\n").await;
+        }
+        let _ = sink.flush().await;
+    };
+    let (_, _, status) = tokio::join!(pump(out), pump_err(err), child.wait());
+    status
+}
+
 /// Run a command with inherited stdio and record one local telemetry span.
 /// The span stores only the program name and argument count, never arguments.
 pub fn run_inherit(prog: &str, args: &[String]) -> Result<(), String> {
     let span = telemetry::Span::new("process.exec")
         .attr("program", prog)
         .attr("args.count", args.len().to_string());
-    match Command::new(prog).args(args).status() {
+    let interactive = std::io::stdout().is_terminal();
+    let result = runtime().block_on(async move {
+        if interactive {
+            run_async::<true>(prog, args).await
+        } else {
+            run_async::<false>(prog, args).await
+        }
+    });
+    match result {
         Ok(status) if status.success() => {
             span.finish("ok");
             Ok(())
